@@ -356,9 +356,74 @@
   // 지도 우측 상단 도구
   const tools = document.createElement('div');
   tools.className = 'map-tools';
-  tools.innerHTML = `<button id="btn-label-mode" class="hidden" title="지도 지명 표시 언어">지명: 가 한국어</button><button id="btn-fit">전체 보기</button><button id="btn-clear-parking" class="hidden">주차장 표시 지우기</button>`;
+  tools.innerHTML = `<button id="btn-label-mode" class="hidden" title="지도 지명 표시 언어">지명: 가 한국어</button><button id="btn-fit">${ic('expand')}전체 보기</button><button id="btn-clear-parking" class="hidden">주차장 표시 지우기</button>`;
   $('#map').appendChild(tools);
   L.DomEvent.disableClickPropagation(tools);
+
+  // ---------- 패널이 가리지 않는 지도 영역 ----------
+  const panelEl = $('#panel');
+  const isMobile = () => window.matchMedia('(max-width: 760px)').matches;
+  function mapPad() {
+    const r = panelEl.getBoundingClientRect();
+    if (isMobile()) return { tl: L.point(16, 64), br: L.point(16, (parseFloat(panelEl.style.height) || r.height) + 16) };
+    return { tl: L.point(r.right + 24, 72), br: L.point(24, 24) };
+  }
+  // 패널을 뺀 나머지 영역의 가운데에 오도록 이동
+  function centerOn(latlng, zoom) {
+    const { tl, br } = mapPad();
+    const offset = tl.subtract(br).divideBy(2);
+    const target = map.project(latlng, zoom).subtract(offset);
+    map.setView(map.unproject(target, zoom), zoom);
+  }
+  function fitPadded(pts, opts = {}) {
+    const { tl, br } = mapPad();
+    map.fitBounds(pts, { paddingTopLeft: tl, paddingBottomRight: br, ...opts });
+  }
+
+  // ---------- 모바일: 끌어서 크기 조절하는 아래 시트 ----------
+  const SHEET = { peek: () => 132, half: () => window.innerHeight * 0.52, full: () => window.innerHeight - 56 };
+  function setSheet(mode, animate = true) {
+    if (!isMobile()) { panelEl.style.height = ''; document.documentElement.style.removeProperty('--sheet-h'); return; }
+    panelEl.dataset.sheet = mode;
+    panelEl.classList.toggle('no-anim', !animate);
+    const h = Math.round(SHEET[mode]());
+    panelEl.style.height = h + 'px';
+    document.documentElement.style.setProperty('--sheet-h', h + 'px');
+  }
+  (function setupSheet() {
+    const handle = $('#sheet-handle');
+    let startY = 0, startH = 0, dragging = false, moved = false;
+    const down = (e) => {
+      if (!isMobile()) return;
+      if (e.target.closest('button, input, select, a, label')) return;
+      dragging = true; moved = false; startY = e.clientY; startH = panelEl.getBoundingClientRect().height;
+      panelEl.classList.add('no-anim');
+    };
+    const move = (e) => {
+      if (!dragging) return;
+      const dy = e.clientY - startY;
+      if (Math.abs(dy) > 4) moved = true;
+      const h = Math.min(SHEET.full(), Math.max(SHEET.peek(), startH - dy));
+      panelEl.style.height = h + 'px';
+      document.documentElement.style.setProperty('--sheet-h', h + 'px');
+    };
+    const up = () => {
+      if (!dragging) return;
+      dragging = false;
+      const h = panelEl.getBoundingClientRect().height;
+      if (!moved) { setSheet(panelEl.dataset.sheet === 'full' ? 'half' : panelEl.dataset.sheet === 'half' ? 'full' : 'half'); return; }
+      const near = Object.entries(SHEET).map(([k, f]) => [k, Math.abs(f() - h)]).sort((a, b) => a[1] - b[1])[0][0];
+      setSheet(near);
+    };
+    [handle, $('.panel-header')].forEach((el) => el.addEventListener('pointerdown', down));
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    window.addEventListener('resize', () => setSheet(panelEl.dataset.sheet || 'half', false));
+    setSheet('half', false);
+  })();
+  // 지도를 보여줘야 할 때 시트를 내림
+  const peekForMap = () => { if (isMobile() && panelEl.dataset.sheet !== 'peek') setSheet('peek'); };
 
   function pinIcon(place, { order = null, dim = false } = {}) {
     const c = CATEGORIES[place.category] || CATEGORIES.etc;
@@ -440,16 +505,17 @@
     } else {
       pts = state.places.map((p) => [p.lat, p.lng]);
     }
-    if (pts.length === 0) map.setView(OSAKA_CENTER, 13);
-    else if (pts.length === 1) map.setView(pts[0], 16);
-    else map.fitBounds(pts, { padding: [40, 40] });
+    if (pts.length === 0) centerOn(OSAKA_CENTER, 13);
+    else if (pts.length === 1) centerOn(pts[0], 16);
+    else fitPadded(pts);
   }
 
   function focusPlace(id) {
     const p = placeById(id);
     const m = markers.get(id);
     if (!p) return;
-    map.setView([p.lat, p.lng], Math.max(map.getZoom(), 16));
+    peekForMap();
+    centerOn([p.lat, p.lng], Math.max(map.getZoom(), 16));
     if (m) m.openPopup();
   }
 
@@ -512,7 +578,8 @@
           </div>`).addTo(parkingLayer);
       });
       $('#btn-clear-parking').classList.remove('hidden');
-      map.fitBounds(parkingLayer.getLayers().map((l) => l.getLatLng()).concat([[lat, lng]]), { padding: [40, 40], maxZoom: 17 });
+      peekForMap();
+      fitPadded(parkingLayer.getLayers().map((l) => l.getLatLng()).concat([[lat, lng]]), { maxZoom: 17 });
       toast(`주차장 ${items.length}곳을 찾았어요 (OSM 기준, 요금은 현장 확인)`);
     } catch (e) {
       console.error(e);
@@ -536,7 +603,8 @@
     list.querySelectorAll('li[data-i]').forEach((li) => {
       li.addEventListener('click', () => {
         const r = results[+li.dataset.i];
-        map.setView([r.lat, r.lng], 17);
+        peekForMap();
+        centerOn([r.lat, r.lng], 17);
         tempLayer.clearLayers();
         L.marker([r.lat, r.lng]).addTo(tempLayer).bindPopup(`
           <div class="popup-title">${esc(r.name)}</div><div style="color:#666">${esc(r.address)}</div>
@@ -596,7 +664,7 @@
       ui.pendingLatLng = { lat: r.lat, lng: r.lng };
       if (!form.address.value.trim() || Geo.parseCoords(form.address.value)) form.address.value = r.address;
       showPlaceCoords();
-      map.setView([r.lat, r.lng], 17);
+      centerOn([r.lat, r.lng], 17);
       tempLayer.clearLayers();
       L.marker([r.lat, r.lng]).addTo(tempLayer);
       toast(`위치를 찾았어요: ${r.name}`);
@@ -613,7 +681,7 @@
     return `<div class="menu-row" data-id="${esc(m.id || uid())}">
       <input class="m-name" placeholder="메뉴 이름" value="${esc(m.name || '')}" />
       <input class="m-price" type="number" min="0" step="10" placeholder="가격(¥)" value="${m.price ?? ''}" />
-      <button type="button" class="icon" data-menu-del title="삭제">✕</button></div>`;
+      <button type="button" class="icon" data-menu-del title="삭제">${ic('x')}</button></div>`;
   }
   function renderMenuRows(menu) {
     $('#menu-rows').innerHTML = menu.map(menuRowHtml).join('');
@@ -719,8 +787,8 @@
             </div>
           </div>
           <div class="actions">
-            <button class="icon" data-act="add-to-day" data-id="${p.id}" title="현재 선택된 일차에 추가">＋</button>
-            <button class="icon" data-act="edit" data-id="${p.id}" title="수정">✎</button>
+            <button class="icon" data-act="add-to-day" data-id="${p.id}" title="현재 선택된 일차에 추가">${ic('plus')}</button>
+            <button class="icon" data-act="edit" data-id="${p.id}" title="수정">${ic('pencil')}</button>
           </div>
         </li>`;
     }).join('');
@@ -776,10 +844,10 @@
         <span class="qty">
           <button class="icon" data-act="order-dec" data-i="${i}" data-k="${k}">−</button>
           <b>${o.qty}</b>
-          <button class="icon" data-act="order-inc" data-i="${i}" data-k="${k}">＋</button>
+          <button class="icon" data-act="order-inc" data-i="${i}" data-k="${k}">${ic('plus')}</button>
         </span>
         <span class="o-sum">${yen(o.price * o.qty)}</span>
-        <button class="icon" data-act="order-del" data-i="${i}" data-k="${k}" title="삭제">✕</button>
+        <button class="icon" data-act="order-del" data-i="${i}" data-k="${k}" title="삭제">${ic('x')}</button>
       </div>`).join('');
     const total = stopCost(s);
     return `
@@ -827,7 +895,7 @@
       <div class="day-head">
         <input type="text" id="day-title" value="${esc(day.title)}" placeholder="일차 이름" />
         <input type="date" id="day-date" value="${esc(day.date)}" />
-        <button class="icon" id="btn-del-day" title="이 일차 삭제">🗑</button>
+        <button class="icon" id="btn-del-day" title="이 일차 삭제">${ic('trash')}</button>
       </div>
       <div class="summary-cards">
         <div class="summary-card">
@@ -888,9 +956,9 @@
             ${ordersHtml(p, s, i)}
           </div>
           <div class="ctrl">
-            <button class="icon" data-act="up" data-i="${i}" title="위로" ${i === 0 ? 'disabled' : ''}>▲</button>
-            <button class="icon" data-act="down" data-i="${i}" title="아래로" ${i === day.stops.length - 1 ? 'disabled' : ''}>▼</button>
-            <button class="icon" data-act="remove" data-i="${i}" title="일정에서 빼기">✕</button>
+            <button class="icon" data-act="up" data-i="${i}" title="위로" ${i === 0 ? 'disabled' : ''}>${ic('chevron-up')}</button>
+            <button class="icon" data-act="down" data-i="${i}" title="아래로" ${i === day.stops.length - 1 ? 'disabled' : ''}>${ic('chevron-down')}</button>
+            <button class="icon" data-act="remove" data-i="${i}" title="일정에서 빼기">${ic('x')}</button>
           </div>
         </div>`;
 
@@ -906,7 +974,7 @@
               <input type="number" min="0" data-field="minutes" data-i="${i}" value="${seg.minutes ?? ''}" placeholder="…" />분
               ${seg.km != null ? `<span class="seg-info">${seg.km}km</span>` : ''}
               ${seg.manual ? '<span class="manual">직접입력</span>' : seg.source ? `<span class="seg-info">(${esc(seg.source)})</span>` : ''}
-              <button class="icon" data-act="recalc" data-i="${i}" title="자동 계산">↻</button>
+              <button class="icon" data-act="recalc" data-i="${i}" title="자동 계산">${ic('refresh')}</button>
               ${next ? `<a href="${gmapsDirUrl(p, next, seg.mode)}" target="_blank" rel="noopener">구글맵 길찾기 ↗</a>` : ''}
             </div>
             <div class="seg-row" style="margin-top:4px">
@@ -950,6 +1018,8 @@
     $('#tab-plan').classList.toggle('hidden', ui.tab !== 'plan');
     $('#tab-bookings').classList.toggle('hidden', ui.tab !== 'bookings');
     renderAll();
+    $('#tab-' + ui.tab).scrollTop = 0;
+    if (isMobile() && panelEl.dataset.sheet === 'peek') setSheet('half');
     if (ui.tab === 'plan') fitToVisible();
   }));
 
@@ -1132,7 +1202,7 @@
   });
 
   $('#day-detail').addEventListener('click', (e) => {
-    if (e.target.id !== 'btn-del-day') return;
+    if (!e.target.closest('#btn-del-day')) return;
     if (state.days.length === 1) { toast('최소 1개의 일차가 필요해요'); return; }
     const day = currentDay();
     if (!confirm(`'${day.title}'을(를) 삭제할까요?`)) return;
@@ -1265,7 +1335,7 @@
       ${isImage(f) ? `<img data-thumb="${esc(f.id)}" alt="" ${f._preview ? `src="${f._preview}"` : ''} />` : ''}
       <span class="ft-icon">${isPdf(f) ? '📄' : isImage(f) ? '🖼️' : '📎'}</span>
       <span class="ft-name">${esc(f.name)}</span>
-      ${removable ? `<button type="button" class="ft-del" data-file-del="${esc(f.id)}" title="삭제">✕</button>` : ''}
+      ${removable ? `<button type="button" class="ft-del" data-file-del="${esc(f.id)}" title="삭제">${ic('x')}</button>` : ''}
     </div>`;
   }
 
@@ -1334,7 +1404,7 @@
           ${amount ? `<div class="bc-amount">${amount}</div>` : ''}
         </div>
         <div class="bc-bottom">${b.confirmation ? `<div class="conf">예약번호 <code>${esc(b.confirmation)}</code>
-            <button class="icon" data-act="copy" data-text="${esc(b.confirmation)}" title="복사">⧉</button></div>` : ''}${b.memo ? `<div class="bc-memo">${esc(b.memo)}</div>` : ''}${b.files?.length ? `<div class="file-grid">${b.files.map((f) => fileTileHtml(f)).join('')}</div>` : ''}</div>
+            <button class="icon" data-act="copy" data-text="${esc(b.confirmation)}" title="복사">${ic('copy')}</button></div>` : ''}${b.memo ? `<div class="bc-memo">${esc(b.memo)}</div>` : ''}${b.files?.length ? `<div class="file-grid">${b.files.map((f) => fileTileHtml(f)).join('')}</div>` : ''}</div>
       </div>`;
   }
 
@@ -1582,7 +1652,7 @@
     body.innerHTML = `
       <div class="profile-card">${avatarHtml(p, 'lg')}
         <div><div class="pc-name">${esc(p.display_name || p.username)}</div>
-        <div class="pc-id">아이디 @${esc(p.username)} <button class="icon" data-act="copy" data-text="${esc(p.username)}" title="아이디 복사">⧉</button></div></div>
+        <div class="pc-id">아이디 @${esc(p.username)} <button class="icon" data-act="copy" data-text="${esc(p.username)}" title="아이디 복사">${ic('copy')}</button></div></div>
         <span class="spacer"></span><button class="secondary small" id="btn-logout">로그아웃</button>
       </div>
       <h3>친구 추가</h3>
@@ -1613,10 +1683,10 @@
         ${fr.incoming.length ? `<h3>받은 친구 요청</h3><ul class="people">${fr.incoming.map((u) => row(u,
           `<button class="primary small" data-friend-accept="${u.id}">수락</button><button class="secondary small" data-friend-remove="${u.id}">거절</button>`)).join('')}</ul>` : ''}
         <h3>내 친구 ${fr.friends.length}명</h3>
-        <ul class="people">${fr.friends.map((u) => row(u, `<button class="icon" data-friend-remove="${u.id}" title="친구 삭제">✕</button>`)).join('')
+        <ul class="people">${fr.friends.map((u) => row(u, `<button class="icon" data-friend-remove="${u.id}" title="친구 삭제">${ic('x')}</button>`)).join('')
           || '<li class="empty-row">아직 친구가 없어요. 친구 아이디로 요청을 보내보세요</li>'}</ul>
         ${fr.outgoing.length ? `<h3>보낸 요청</h3><ul class="people">${fr.outgoing.map((u) => row(u,
-          `<span class="role-tag">대기 중</span><button class="icon" data-friend-remove="${u.id}" title="요청 취소">✕</button>`)).join('')}</ul>` : ''}`;
+          `<span class="role-tag">대기 중</span><button class="icon" data-friend-remove="${u.id}" title="요청 취소">${ic('x')}</button>`)).join('')}</ul>` : ''}`;
     } catch (err) {
       box.innerHTML = `<p class="form-error">${esc(err.message)}</p>`;
     }
@@ -1735,7 +1805,7 @@
         ${localHasContent() ? '<option value="__upload">📤 이 기기에 있던 일정 올리기</option>' : ''}
       </select>
       ${others.length ? `<span class="members-stack" data-act="open-share" title="함께 편집 중: ${esc(others.map((m) => m.display_name || m.username).join(', '))}">${others.slice(0, 3).map((m) => avatarHtml(m)).join('')}</span>` : ''}
-      <button class="secondary small" data-act="open-share">👥 공유</button>`;
+      <button class="secondary small" data-act="open-share">${ic('users')}공유</button>`;
   }
 
   document.addEventListener('click', (e) => {
@@ -1983,7 +2053,7 @@
       <ul class="people">${sync.members.map((m) => `<li>${avatarHtml(m)}
         <span class="p-name">${esc(m.display_name || m.username)}<small>@${esc(m.username)}</small></span>
         <span class="role-tag">${m.role === 'owner' ? '만든 사람' : '편집 가능'}</span>
-        ${isOwner && m.role !== 'owner' ? `<button class="icon" data-member-remove="${m.id}" title="내보내기">✕</button>` : ''}</li>`).join('')}</ul>
+        ${isOwner && m.role !== 'owner' ? `<button class="icon" data-member-remove="${m.id}" title="내보내기">${ic('x')}</button>` : ''}</li>`).join('')}</ul>
       ${isOwner ? `<h3>친구 초대</h3>
         ${candidates.length ? `<div class="inline-form"><select id="invite-select">${candidates.map((f) => `<option value="${f.id}">${esc(f.display_name || f.username)} (@${esc(f.username)})</option>`).join('')}</select>
           <button class="primary" id="btn-invite">초대</button></div>
