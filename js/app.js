@@ -186,11 +186,46 @@
   }
 
   // ---------- 지도 ----------
-  const map = L.map('map', { zoomControl: true }).setView(OSAKA_CENTER, 13);
-  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-    maxZoom: 19,
-    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
-  }).addTo(map);
+  const map = L.map('map', { zoomControl: false, maxZoom: 19 }).setView(OSAKA_CENTER, 13);
+  L.control.zoom({ position: 'bottomright', zoomInTitle: '확대', zoomOutTitle: '축소' }).addTo(map);
+
+  // 베이스 지도: 구글맵 느낌의 깔끔한 벡터 지도(OpenFreeMap) + 지명 한국어 표시.
+  // 한국어 이름(name:ko)이 없는 곳은 현지 이름(일본어)으로 표시. WebGL/네트워크 문제 시 래스터 지도로 대체.
+  const KO_LABEL = ['coalesce', ['get', 'name:ko'], ['get', 'name']];
+  const KR_FONT = "'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif";
+
+  function koreanizeStyle(style) {
+    style.layers.forEach((layer) => {
+      const tf = layer.layout && layer.layout['text-field'];
+      if (!tf) return;
+      const str = JSON.stringify(tf);
+      // 도로 번호(ref), 건물 번호(housenumber) 라벨은 그대로 둠
+      if (!/name/.test(str)) return;
+      layer.layout['text-field'] = KO_LABEL;
+    });
+    return style;
+  }
+
+  async function setupBaseMap() {
+    const fallback = () => {
+      L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png', {
+        maxZoom: 19, subdomains: 'abcd',
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+      }).addTo(map);
+    };
+    try {
+      if (!window.maplibregl || !L.maplibreGL) throw new Error('maplibre 미로드');
+      const res = await fetch('https://tiles.openfreemap.org/styles/liberty');
+      if (!res.ok) throw new Error('style ' + res.status);
+      const style = koreanizeStyle(await res.json());
+      L.maplibreGL({ style, localIdeographFontFamily: KR_FONT }).addTo(map);
+      map.attributionControl.addAttribution('<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>');
+    } catch (e) {
+      console.warn('벡터 지도 로드 실패, 기본 지도로 대체', e);
+      fallback();
+    }
+  }
+  setupBaseMap();
 
   const placeLayer = L.layerGroup().addTo(map);
   const routeLayer = L.layerGroup().addTo(map);
