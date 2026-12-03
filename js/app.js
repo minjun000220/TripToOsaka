@@ -590,31 +590,43 @@
   }
 
   // ---------- 장소 검색 (주소·가게 이름·구글맵 링크·좌표, js/geocode.js) ----------
-  async function searchPlaces(query) {
+  let searchSeq = 0;
+  async function searchPlaces(query, { live = false } = {}) {
     const list = $('#search-results');
-    list.innerHTML = '<li>검색 중…</li>';
-    const { results, message } = await Geo.search(query);
+    const seq = ++searchSeq;
+    if (!live || !list.children.length) list.innerHTML = '<li class="searching"><span class="spinner"></span>찾는 중…</li>';
+    const { results, message } = await Geo.search(query, { live });
+    if (seq !== searchSeq) return; // 더 최근 검색이 있으면 버림
+    const gmaps = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query + (/오사카|大阪|osaka/i.test(query) ? '' : ' 오사카'))}`;
+    const isLink = /https?:|goo\.gl|^-?\d+\.\d+\s*[, ]\s*-?\d+\.\d+$/.test(query);
+    const gmapsRow = isLink ? '' : `<li class="gmaps-row"><a href="${gmaps}" target="_blank" rel="noopener">구글맵에서 "${esc(query)}" 찾아보기 ↗</a>
+      <span>찾은 장소의 링크나 "공유" 문구를 복사해서 위 검색창에 붙여넣으면 저장할 수 있어요</span></li>`;
     if (!results.length) {
-      list.innerHTML = `<li>${esc(message || '결과가 없어요.')}<br><span>일본어 주소(예: 大阪市中央区道頓堀1-6-14)나 구글맵 링크를 붙여넣어 보세요.
-        지도를 직접 클릭하거나 아래 “＋ 직접 추가”로도 저장할 수 있어요.</span></li>`;
+      if (live) { list.innerHTML = ''; return; }
+      list.innerHTML = `<li class="no-result"><b>${esc(message || '검색 결과가 없어요')}</b><span>· 가게 이름은 일본어로도 검색해 보세요 (예: 一蘭, たこ焼)<br>
+        · 일본어 주소(예: 大阪市中央区道頓堀1-6-14)를 붙여넣어도 돼요<br>· 지도를 길게/직접 눌러서 저장할 수도 있어요</span></li>${gmapsRow}`;
       return;
     }
-    list.innerHTML = results.map((r, i) => `
-      <li data-i="${i}"><b>${esc(r.name)} <small class="src">${esc(r.source)}</small></b><span>${esc(r.address)}</span></li>`).join('')
-      + '<li class="close-results" data-close-results>검색 결과 닫기</li>';
+    list.innerHTML = results.map((r, i) => {
+      const c = CATEGORIES[r.cat] || CATEGORIES.etc;
+      const title = r.nameKo ? `${esc(r.nameKo)} <em>${esc(r.name)}</em>` : esc(r.name);
+      return `<li data-i="${i}"><span class="r-ic" style="background:${c.color}1f">${c.emoji}</span>
+        <div class="r-main"><b>${title}</b><span>${esc(r.address || '')}</span></div><small class="src">${esc(r.source)}</small></li>`;
+    }).join('') + (live ? '' : gmapsRow) + '<li class="close-results" data-close-results>검색 결과 닫기</li>';
     list.querySelectorAll('li[data-i]').forEach((li) => {
       li.addEventListener('click', () => {
         const r = results[+li.dataset.i];
+        const name = r.nameKo || r.name;
         peekForMap();
         centerOn([r.lat, r.lng], 17);
         tempLayer.clearLayers();
         L.marker([r.lat, r.lng]).addTo(tempLayer).bindPopup(`
-          <div class="popup-title">${esc(r.name)}</div><div style="color:#666">${esc(r.address)}</div>
+          <div class="popup-title">${esc(name)}</div>${r.nameKo ? `<div style="color:#888;font-size:12px">${esc(r.name)}</div>` : ''}<div style="color:#666">${esc(r.address)}</div>
           <div class="popup-actions"><button data-act="new-at" data-lat="${r.lat}" data-lng="${r.lng}"
-            data-name="${esc(r.name)}" data-address="${esc(r.address)}" data-cat="${r.cat}">📍 장소로 저장</button></div>`).openPopup();
+            data-name="${esc(name)}" data-address="${esc(r.address || r.name)}" data-cat="${r.cat}">📍 장소로 저장</button></div>`).openPopup();
       });
     });
-    list.querySelector('[data-close-results]').addEventListener('click', () => { list.innerHTML = ''; });
+    list.querySelector('[data-close-results]').addEventListener('click', () => { list.innerHTML = ''; searchSeq++; });
   }
 
   // ---------- 장소 다이얼로그 ----------
@@ -1031,8 +1043,19 @@
   // 검색
   $('#search-form').addEventListener('submit', (e) => {
     e.preventDefault();
+    clearTimeout(liveTimer);
     const q = $('#search-input').value.trim();
     if (q) searchPlaces(q);
+    $('#search-input').blur();
+  });
+  // 입력하는 동안 자동완성 (링크·좌표는 제외)
+  let liveTimer = null;
+  $('#search-input').addEventListener('input', () => {
+    clearTimeout(liveTimer);
+    const q = $('#search-input').value.trim();
+    if (!q) { $('#search-results').innerHTML = ''; searchSeq++; return; }
+    if (q.length < 2 || /https?:|goo\.gl|\d+\.\d+\s*,/.test(q)) return;
+    liveTimer = setTimeout(() => searchPlaces(q, { live: true }), 450);
   });
 
   // 공통 액션 (사이드바 + 지도 팝업)
