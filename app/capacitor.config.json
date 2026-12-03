@@ -1,0 +1,13 @@
+{
+  "appId": "io.github.minjun000220.triptoosaka",
+  "appName": "오사카 여행",
+  "webDir": "www",
+  "server": {
+    "url": "https://minjun000220.github.io/TripToOsaka/",
+    "androidScheme": "https"
+  },
+  "android": {
+    "appendUserAgent": "TripToOsakaApp",
+    "backgroundColor": "#ffffff"
+  }
+}

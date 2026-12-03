@@ -64,14 +64,26 @@
   }
 
   // ============ 음성 ============
-  const SR = global.SpeechRecognition || global.webkitSpeechRecognition;
-  const synth = global.speechSynthesis;
+  // 안드로이드 앱(Capacitor)에서는 휴대폰 자체 음성 인식·읽기 기능을 사용
+  const Native = (() => {
+    const C = global.Capacitor;
+    if (!C || !C.isNativePlatform || !C.isNativePlatform() || !C.registerPlugin) return null;
+    return { SR: C.registerPlugin('SpeechRecognition'), TTS: C.registerPlugin('TextToSpeech') };
+  })();
+  const SR = Native ? true : (global.SpeechRecognition || global.webkitSpeechRecognition);
+  const synth = Native ? null : global.speechSynthesis;
   function voiceFor(lang) {
     const vs = synth ? synth.getVoices() : [];
     return vs.find((v) => v.lang === LANG[lang].code && /Google|Kyoko|Yuna|Siri|Natural/i.test(v.name))
       || vs.find((v) => v.lang.replace('_', '-').startsWith(lang));
   }
   function speak(text, lang) {
+    if (Native) {
+      if (!text) return;
+      Native.TTS.stop().catch(() => {}).then(() => Native.TTS.speak({ text, lang: LANG[lang].code, rate: lang === 'ja' ? 0.95 : 1.0 }))
+        .catch((e) => console.warn('읽기 실패', e));
+      return;
+    }
     if (!synth || !text) return;
     synth.cancel();
     const u = new SpeechSynthesisUtterance(text);
@@ -265,7 +277,45 @@
     },
 
     rec: null,
+    nativeBusy: null,
+    async nativeListen(lang) {
+      const status = $('#talk-support');
+      const btn = $(`.mic.${lang}`);
+      if (this.nativeBusy) {
+        const same = this.nativeBusy === lang;
+        await Native.SR.stop().catch(() => {});
+        if (same) return;
+      }
+      Native.TTS.stop().catch(() => {});
+      try {
+        let perm = await Native.SR.checkPermissions();
+        if (perm.speechRecognition !== 'granted') perm = await Native.SR.requestPermissions();
+        if (perm.speechRecognition !== 'granted') {
+          status.textContent = '마이크 권한이 필요해요. 휴대폰 설정 → 애플리케이션 → 오사카 여행 → 권한에서 마이크를 허용해주세요.';
+          return;
+        }
+        this.nativeBusy = lang;
+        document.querySelectorAll('.mic').forEach((b) => b.classList.toggle('listening', b === btn));
+        status.textContent = lang === 'ko' ? '듣고 있어요… 말을 마치면 자동으로 번역해요' : '聞いています… どうぞ話してください';
+        const r = await Native.SR.start({ language: LANG[lang].code, maxResults: 1, popup: false, partialResults: false });
+        const t = (r && r.matches && r.matches[0] || '').trim();
+        status.textContent = '';
+        if (t) this.addUtterance(t, lang);
+      } catch (e) {
+        const m = String((e && e.message) || e);
+        status.textContent = /No match|timeout|Speech/i.test(m) ? '말소리가 들리지 않았어요. 다시 눌러서 말해주세요.'
+          : /network/i.test(m) ? '음성 인식에 인터넷 연결이 필요해요.'
+          : /permission/i.test(m) ? '마이크 권한이 필요해요. 휴대폰 설정에서 허용해주세요.'
+          : /busy/i.test(m) ? '잠시 후 다시 눌러주세요.'
+          : '음성 인식 오류: ' + m;
+      } finally {
+        if (this.nativeBusy === lang) this.nativeBusy = null;
+        btn.classList.remove('listening');
+      }
+    },
+
     toggleListen(lang) {
+      if (Native) return this.nativeListen(lang);
       unlockSpeech();
       if (synth) synth.cancel();
       if (this.rec) { const same = this.rec.lang === LANG[lang].code; this.rec.stop(); if (same) return; }
@@ -387,5 +437,5 @@
     },
   };
 
-  global.Translate = { translate, speak, recognize, TalkUI, supported: { speech: !!SR, tts: !!synth } };
+  global.Translate = { translate, speak, recognize, TalkUI, native: !!Native, supported: { speech: !!SR, tts: !!(synth || Native) } };
 })(window);

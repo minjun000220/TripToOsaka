@@ -7,6 +7,8 @@
   // ---------- 상수 ----------
   const STORAGE_KEY = 'tripToOsaka.v1';
   const OSAKA_CENTER = [34.6863, 135.5200];
+  // 안드로이드 앱(Capacitor) 안에서 실행 중인지
+  const IS_APP = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
   const OSAKA_BOUNDS = { west: 135.05, south: 34.35, east: 135.75, north: 34.95 }; // 오사카부 + 주변
 
   const CATEGORIES = {
@@ -1236,7 +1238,7 @@
   const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; });
   window.addEventListener('appinstalled', () => { installPrompt = null; toast('설치됐어요! 홈 화면의 "오사카 여행" 아이콘으로 열어보세요'); });
-  if (isStandalone()) $('#btn-install').classList.add('hidden');
+  if (isStandalone() || IS_APP) $('#btn-install').classList.add('hidden');
   $('#btn-install').addEventListener('click', async () => {
     $('#more-menu').classList.add('hidden');
     if (installPrompt) {
@@ -1597,6 +1599,41 @@
 
   // ---- 파일 보기 ----
   const vdlg = $('#viewer-dialog');
+  // 휴대폰(특히 안드로이드)은 iframe 안에 PDF를 못 보여줘서 pdf.js로 직접 그림
+  const PDFJS = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@3.11.174/build/';
+  let pdfjsP = null;
+  function loadPdfJs() {
+    if (!pdfjsP) {
+      pdfjsP = new Promise((resolve, reject) => {
+        const sc = document.createElement('script');
+        sc.src = PDFJS + 'pdf.min.js';
+        sc.onload = () => { window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.js'; resolve(window.pdfjsLib); };
+        sc.onerror = () => { pdfjsP = null; reject(new Error('PDF 보기 도구를 불러오지 못했어요')); };
+        document.head.appendChild(sc);
+      });
+    }
+    return pdfjsP;
+  }
+  async function renderPdf(url, box) {
+    const lib = await loadPdfJs();
+    const pdf = await lib.getDocument(url).promise;
+    box.innerHTML = '<div class="pdf-pages"></div>';
+    const wrap = box.firstChild;
+    const width = Math.min(box.clientWidth || window.innerWidth, 1000) - 16;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    for (let i = 1; i <= Math.min(pdf.numPages, 30); i++) {
+      if (!box.isConnected || box.firstChild !== wrap) return;
+      const page = await pdf.getPage(i);
+      const vp1 = page.getViewport({ scale: 1 });
+      const vp = page.getViewport({ scale: (width / vp1.width) * dpr });
+      const c = document.createElement('canvas');
+      c.width = vp.width; c.height = vp.height; c.style.width = (vp.width / dpr) + 'px';
+      wrap.appendChild(c);
+      await page.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise;
+    }
+  }
+  const usePdfJs = () => IS_APP || window.matchMedia('(pointer: coarse)').matches;
+
   async function openFileViewer(f) {
     $('#viewer-title').textContent = f.name;
     $('#viewer-content').innerHTML = '<span style="color:#fff">불러오는 중…</span>';
@@ -1604,6 +1641,11 @@
     try {
       const url = await getFileUrl(f);
       $('#viewer-open').href = url;
+      if (isPdf(f) && usePdfJs()) {
+        $('#viewer-content').innerHTML = '<span style="color:#fff">PDF 여는 중…</span>';
+        await renderPdf(url, $('#viewer-content'));
+        return;
+      }
       $('#viewer-content').innerHTML = isImage(f) ? `<img src="${url}" alt="${esc(f.name)}" />`
         : isPdf(f) ? `<iframe src="${url}" title="${esc(f.name)}"></iframe>`
           : `<a class="btn-link secondary" href="${url}" download="${esc(f.name)}">파일 내려받기</a>`;
