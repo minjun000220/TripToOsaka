@@ -4,6 +4,14 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <meta name="theme-color" content="#ffffff" />
+  <meta name="description" content="오사카 지도·일정·예약·번역을 한곳에서" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" type="image/png" href="icons/favicon.png" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="오사카 여행" />
   <title>Trip To Osaka · 오사카 여행 플래너</title>
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
@@ -26,8 +34,9 @@
           <div class="menu-wrap">
             <button id="btn-more" class="icon-btn" title="더보기" aria-label="더보기"><svg class="ic" aria-hidden="true"><use href="#i-more"/></svg></button>
             <div id="more-menu" class="menu hidden">
-              <button id="btn-export"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg> 백업 파일로 내보내기</button>
-              <label class="menu-item"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg> 백업 파일 불러오기<input id="input-import" type="file" accept="application/json" hidden /></label>
+              <button id="btn-install"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg> 앱으로 설치하기</button>
+              <button id="btn-export"><svg class="ic" aria-hidden="true"><use href="#i-upload"/></svg> 백업 파일로 내보내기</button>
+              <label class="menu-item"><svg class="ic" aria-hidden="true"><use href="#i-download"/></svg> 백업 파일 불러오기<input id="input-import" type="file" accept="application/json" hidden /></label>
             </div>
           </div>
           <button id="btn-account" class="account-chip">로그인</button>

@@ -1230,6 +1230,53 @@
 
   // 내보내기 / 불러오기
   $('#btn-more').addEventListener('click', (e) => { e.stopPropagation(); $('#more-menu').classList.toggle('hidden'); });
+
+  // ---------- 앱으로 설치 (PWA) ----------
+  let installPrompt = null;
+  const isStandalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; });
+  window.addEventListener('appinstalled', () => { installPrompt = null; toast('설치됐어요! 홈 화면의 "오사카 여행" 아이콘으로 열어보세요'); });
+  if (isStandalone()) $('#btn-install').classList.add('hidden');
+  $('#btn-install').addEventListener('click', async () => {
+    $('#more-menu').classList.add('hidden');
+    if (installPrompt) {
+      installPrompt.prompt();
+      await installPrompt.userChoice;
+      installPrompt = null;
+      return;
+    }
+    const ua = navigator.userAgent;
+    const ios = /iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+    const steps = ios
+      ? (/CriOS|FxiOS|EdgiOS|KAKAOTALK|NAVER|Instagram/.test(ua)
+        ? `<p class="notice">아이폰은 <b>사파리</b>에서만 설치할 수 있어요. 이 주소를 사파리로 열어주세요.</p>` : '')
+        + `<ol class="install-steps">
+          <li>화면 아래(또는 위)의 <b>공유 버튼</b> <span class="kbd">⬆︎</span> 을 눌러요</li>
+          <li>목록을 내려서 <b>홈 화면에 추가</b>를 눌러요</li>
+          <li>오른쪽 위 <b>추가</b>를 누르면 끝!</li></ol>`
+      : /KAKAOTALK|NAVER|Instagram|FBAN/.test(ua)
+        ? `<p class="notice">앱 안의 브라우저에서는 설치가 안 돼요. 오른쪽 위 메뉴에서 <b>다른 브라우저로 열기</b>(크롬)를 눌러주세요.</p>`
+        : `<ol class="install-steps">
+          <li>크롬 오른쪽 위 <b>⋮ 메뉴</b>를 눌러요</li>
+          <li><b>앱 설치</b> 또는 <b>홈 화면에 추가</b>를 눌러요</li>
+          <li><b>설치</b>를 누르면 끝!</li></ol>
+          <p class="hint">PC 크롬은 주소창 오른쪽의 설치 아이콘(모니터 모양)을 눌러도 돼요.</p>`;
+    let d = $('#install-dialog');
+    if (!d) {
+      d = document.createElement('dialog'); d.id = 'install-dialog'; document.body.appendChild(d);
+      d.addEventListener('click', (e) => { if (e.target === d || e.target.closest('[data-close]')) d.close(); });
+    }
+    d.innerHTML = `<div class="sheet">
+      <div class="install-head"><img src="icons/icon-192.png" alt="" /><div><h2>앱으로 설치하기</h2>
+      <p class="hint">홈 화면에 아이콘이 생기고, 주소창 없이 앱처럼 열려요</p></div></div>
+      ${steps}
+      <div class="dialog-actions"><span class="spacer"></span><button class="primary" data-close>알겠어요</button></div></div>`;
+    d.showModal();
+  });
+
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch((e) => console.warn('서비스 워커 등록 실패', e)));
+  }
   document.addEventListener('click', (e) => { if (!e.target.closest('.menu-wrap')) $('#more-menu').classList.add('hidden'); });
   $('#btn-export').addEventListener('click', () => {
     const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });

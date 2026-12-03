@@ -556,3 +556,14 @@ label.btn-link.secondary { background: var(--surface-3); color: var(--text-2); }
 .ocr-lines .ja { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
 .tab { font-size: 13.5px; gap: 5px; padding: 8px 4px; }
 #panel[data-tab="talk"] .trip-bar { display: none; }
+.install-head { display: flex; gap: 14px; align-items: center; }
+.install-head img { width: 56px; height: 56px; border-radius: 14px; box-shadow: var(--shadow); }
+.install-head h2 { margin: 0; }
+.install-head .hint { margin: 2px 0 0; }
+.install-steps { margin: 6px 0; padding-left: 22px; display: flex; flex-direction: column; gap: 10px; font-size: 15px; line-height: 1.5; }
+.install-steps li::marker { color: var(--primary); font-weight: 800; }
+.kbd { display: inline-block; padding: 0 7px; border-radius: 6px; background: var(--surface-3); font-size: 13px; }
+/* 홈 화면 앱으로 실행할 때 노치·홈 바 영역 */
+@media (display-mode: standalone) and (min-width: 761px) {
+  #panel { top: calc(12px + env(safe-area-inset-top)); }
+}
