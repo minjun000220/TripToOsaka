@@ -45,7 +45,7 @@
 
 - 다운로드: https://github.com/minjun000220/TripToOsaka/releases/tag/android-latest → `TripToOsaka.apk`
 - `app/` 폴더의 Capacitor 프로젝트를 GitHub Actions(`.github/workflows/android.yml`)가 빌드해 위 페이지에 올립니다.
-- 앱은 GitHub Pages 사이트를 불러오므로 **사이트를 고치면 앱도 바로 바뀝니다** (APK 재설치 불필요).
+- 앱은 배포된 사이트(https://triptoosaka.vercel.app)를 불러오므로 **사이트를 고치면 앱도 바로 바뀝니다** (APK 재설치 불필요).
 - 앱에서는 음성 인식·읽기를 휴대폰 자체 기능으로 처리합니다 (`@capacitor-community/speech-recognition`, `text-to-speech`).
 - APK는 빌드마다 서명 키가 달라서, 새 APK로 바꿀 때는 기존 앱을 지우고 설치해야 합니다.
 
@@ -59,7 +59,12 @@ python3 -m http.server 8000
 
 브라우저에서 http://localhost:8000 접속.
 
-### GitHub Pages로 배포
+### 배포
+
+지금 사이트는 **Vercel**(https://triptoosaka.vercel.app)에 연결되어 `main`에 푸시하면 자동 배포됩니다.
+안드로이드 앱(`app/capacitor.config.json`의 `server.url`)도 이 주소를 불러옵니다.
+
+#### (다른 방법) GitHub Pages
 
 저장소 **Settings → Pages → Build and deployment → Source: Deploy from a branch → `main` / `(root)`** 선택 후 저장하면
 `https://<아이디>.github.io/TripToOsaka/` 에서 열립니다.

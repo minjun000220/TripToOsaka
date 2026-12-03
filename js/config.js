@@ -13,6 +13,6 @@ window.TRIP_CONFIG = {
   supabaseAnonKey: 'sb_publishable_Oaj2KKqGDz9s3mPwk0SPPg_FNHjbUfz',  // 예: 'sb_publishable_AbCdEf123...'
 
   // (선택) 구글 장소 검색 키 — 넣으면 가게 검색이 구글맵 수준으로 정확해져요. 비워 두면 무료 검색만 사용.
-  // Google Cloud → Places API (New) 사용 설정 → API 키 만들기 → "웹사이트 제한"에 minjun000220.github.io/* 추가
+  // Google Cloud → Places API (New) 사용 설정 → API 키 만들기 → "웹사이트 제한"에 triptoosaka.vercel.app/* 추가
   googlePlacesKey: '',
 };

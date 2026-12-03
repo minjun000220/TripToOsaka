@@ -3,7 +3,7 @@
   "appName": "오사카 여행",
   "webDir": "www",
   "server": {
-    "url": "https://minjun000220.github.io/TripToOsaka/",
+    "url": "https://triptoosaka.vercel.app/",
     "androidScheme": "https"
   },
   "android": {
