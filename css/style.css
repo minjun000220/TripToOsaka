@@ -377,6 +377,7 @@ dialog[open] { animation: pop .18s ease-out; }
 .auth-tabs button:hover { background: rgba(255, 255, 255, .6); }
 .auth-tabs button.active { background: #fff; color: var(--text); box-shadow: var(--shadow-sm); }
 .form-error { color: #e5352b; font-size: 13px; min-height: 18px; margin: 0; }
+.form-warn { color: #a15c00; background: var(--amber-soft); font-size: 12px; padding: 6px 10px; border-radius: 8px; margin: -4px 0 0; }
 .notice { background: var(--surface-2); border-radius: 12px; padding: 12px 14px; font-size: 13px; color: var(--text-2); line-height: 1.6; }
 .notice code { background: #fff; padding: 1px 5px; border-radius: 4px; border: 1px solid var(--line); font-size: 12px; }
 .profile-card { display: flex; align-items: center; gap: 12px; padding: 4px 0 8px; }

@@ -1562,9 +1562,11 @@
           <button type="button" class="${authTab === 'signup' ? 'active' : ''}" data-auth-tab="signup">회원가입</button>
         </div>
         <form id="auth-form" class="sheet" style="padding:0;overflow:visible">
-          <label>아이디 <input name="loginId" autocomplete="username" required placeholder="영문 소문자·숫자·_ 3~20자" /></label>
+          <label>아이디 <input name="loginId" autocomplete="username" autocapitalize="off" autocorrect="off" spellcheck="false" required placeholder="영문 소문자·숫자·_ 3~20자 (이름 아님)" /></label>
           ${authTab === 'signup' ? '<label>이름 (친구에게 보이는 이름) <input name="name" placeholder="예: 민준" /></label>' : ''}
+          <p class="form-warn hidden" id="id-warn"></p>
           <label>비밀번호 <input name="pw" type="password" autocomplete="${authTab === 'login' ? 'current-password' : 'new-password'}" required minlength="6" placeholder="6자 이상" /></label>
+          <p class="form-warn hidden" id="pw-warn">⚠️ 비밀번호에 한글이 들어가 있어요. 한/영 키를 확인하세요.</p>
           <p class="form-error" id="auth-error"></p>
           <div class="dialog-actions" style="position:static">
             <button type="button" class="secondary" data-close>닫기</button><span class="spacer"></span>
@@ -1633,6 +1635,21 @@
       if (acc) { await Cloud.acceptFriend(acc.dataset.friendAccept); toast('친구가 되었어요'); await renderFriendLists(); }
       if (rem) { await Cloud.removeFriend(rem.dataset.friendRemove); await renderFriendLists(); }
     } catch (err) { toast(err.message); }
+  });
+
+  // 아이디 칸에 이름(한글)을 넣거나, 비밀번호를 한글 입력 상태로 치는 실수 알려주기
+  $('#account-body').addEventListener('input', (e) => {
+    const t = e.target;
+    if (t.name === 'loginId') {
+      const w = $('#id-warn');
+      const v = t.value;
+      const msg = /[ㄱ-ㅎㅏ-ㅣ가-힣]/.test(v) ? '⚠️ 아이디는 영문이에요. 이름(예: 민준)이 아니라 가입할 때 만든 아이디(예: minjun)를 넣어주세요.'
+        : /[A-Z]/.test(v) ? 'ℹ️ 대문자는 자동으로 소문자로 바뀌어요.'
+          : /[^a-z0-9_]/i.test(v) ? '⚠️ 아이디에는 영문·숫자·_만 쓸 수 있어요 (띄어쓰기 불가).' : '';
+      w.textContent = msg;
+      w.classList.toggle('hidden', !msg);
+    }
+    if (t.name === 'pw') $('#pw-warn').classList.toggle('hidden', !/[ㄱ-ㅎㅏ-ㅣ가-힣]/.test(t.value));
   });
 
   $('#account-body').addEventListener('submit', async (e) => {
