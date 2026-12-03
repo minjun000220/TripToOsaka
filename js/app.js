@@ -41,7 +41,7 @@
   const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 
   function defaultState() {
-    return { places: [], days: [{ id: uid(), date: '', title: '1일차', stops: [] }] };
+    return { places: [], days: [{ id: uid(), date: '', title: '1일차', stops: [] }], settings: { krwPerJpy: 9.0 } };
   }
 
   function loadState() {
@@ -51,6 +51,7 @@
       const s = JSON.parse(raw);
       if (!Array.isArray(s.places) || !Array.isArray(s.days)) return defaultState();
       if (s.days.length === 0) s.days.push(defaultState().days[0]);
+      s.settings = { krwPerJpy: 9.0, ...(s.settings || {}) };
       return s;
     } catch (e) {
       console.warn('저장 데이터 읽기 실패', e);
@@ -94,6 +95,22 @@
     min = Math.round(min);
     if (min < 60) return `${min}분`;
     return `${Math.floor(min / 60)}시간 ${min % 60 ? (min % 60) + '분' : ''}`.trim();
+  }
+
+  const MENU_CATS = ['food', 'cafe'];
+  const isMenuPlace = (p) => p && MENU_CATS.includes(p.category);
+  const yen = (n) => `¥${Math.round(n || 0).toLocaleString('ko-KR')}`;
+  const won = (n) => `₩${(Math.round(((n || 0) * (state.settings?.krwPerJpy || 0)) / 100) * 100).toLocaleString('ko-KR')}`;
+  const stopCost = (s) => (s.orders || []).reduce((a, o) => a + (+o.price || 0) * (+o.qty || 0), 0);
+  const segCost = (s) => +(s.seg?.cost) || 0;
+  function dayCosts(day) {
+    let food = 0, other = 0, transport = 0;
+    day.stops.forEach((s, i) => {
+      const c = stopCost(s);
+      if (isMenuPlace(placeById(s.placeId))) food += c; else other += c;
+      if (i < day.stops.length - 1) transport += segCost(s);
+    });
+    return { food, other, transport, total: food + other + transport };
   }
 
   function addMinutes(hhmm, min) {
@@ -208,6 +225,7 @@
       ${p.address ? `<div>${esc(p.address)}</div>` : ''}
       ${p.memo ? `<div style="color:#666">${esc(p.memo)}</div>` : ''}
       ${parking}
+      ${isMenuPlace(p) && p.menu?.length ? `<div style="margin-top:4px">🍽️ ${p.menu.slice(0, 4).map((m) => `${esc(m.name)} ${yen(m.price)}`).join(', ')}${p.menu.length > 4 ? ` 외 ${p.menu.length - 4}개` : ''}</div>` : ''}
       <div class="popup-actions">
         <button data-act="edit" data-id="${p.id}">수정</button>
         <button data-act="add-to-day" data-id="${p.id}" class="ghost">+ ${esc(currentDay().title || '일정')}에 추가</button>
@@ -411,11 +429,42 @@
     form.parkingNote.value = pk.note || '';
     form.parkingLat.value = pk.lat ?? '';
     form.parkingLng.value = pk.lng ?? '';
+    renderMenuRows(p.menu || []);
+    toggleMenuFieldset();
     $('#place-coords').textContent = `좌표: ${(+p.lat).toFixed(5)}, ${(+p.lng).toFixed(5)}`;
     $('#btn-place-delete').classList.toggle('hidden', !place);
     dlg.showModal();
     form.name.focus();
   }
+
+  // 메뉴 편집 (맛집·카페)
+  function menuRowHtml(m = {}) {
+    return `<div class="menu-row" data-id="${esc(m.id || uid())}">
+      <input class="m-name" placeholder="메뉴 이름" value="${esc(m.name || '')}" />
+      <input class="m-price" type="number" min="0" step="10" placeholder="가격(¥)" value="${m.price ?? ''}" />
+      <button type="button" class="icon" data-menu-del title="삭제">✕</button></div>`;
+  }
+  function renderMenuRows(menu) {
+    $('#menu-rows').innerHTML = menu.map(menuRowHtml).join('');
+  }
+  function readMenuRows() {
+    return [...document.querySelectorAll('#menu-rows .menu-row')].map((row) => ({
+      id: row.dataset.id,
+      name: $('.m-name', row).value.trim(),
+      price: +$('.m-price', row).value || 0,
+    })).filter((m) => m.name);
+  }
+  function toggleMenuFieldset() {
+    $('#menu-fieldset').classList.toggle('hidden', !MENU_CATS.includes(form.category.value));
+  }
+  form.category.addEventListener('change', toggleMenuFieldset);
+  $('#btn-menu-add').addEventListener('click', () => {
+    $('#menu-rows').insertAdjacentHTML('beforeend', menuRowHtml());
+    $('#menu-rows .menu-row:last-child .m-name').focus();
+  });
+  $('#menu-rows').addEventListener('click', (e) => {
+    if (e.target.closest('[data-menu-del]')) e.target.closest('.menu-row').remove();
+  });
 
   form.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -433,6 +482,7 @@
         lat: form.parkingLat.value ? +form.parkingLat.value : null,
         lng: form.parkingLng.value ? +form.parkingLng.value : null,
       },
+      menu: readMenuRows(),
     };
     if (!data.name) return;
     if (ui.editingId) {
@@ -491,6 +541,7 @@
             <div class="badges">
               ${dayNames.map((n) => `<span class="badge">${esc(n)}</span>`).join('')}
               ${p.parking?.name ? `<span class="badge parking">🅿️ ${esc(p.parking.name)}</span>` : ''}
+              ${isMenuPlace(p) && p.menu?.length ? `<span class="badge menu">🍽️ 메뉴 ${p.menu.length}개</span>` : ''}
             </div>
           </div>
           <div class="actions">
@@ -539,6 +590,43 @@
       </button>`).join('');
   }
 
+  // 장소별 주문/지출: 맛집·카페는 메뉴 선택 + 직접 입력, 그 외는 직접 입력(입장료·쇼핑 등)
+  function ordersHtml(p, s, i) {
+    const orders = s.orders || [];
+    const menuPlace = isMenuPlace(p);
+    const menu = p.menu || [];
+    const rows = orders.map((o, k) => `
+      <div class="order-row">
+        <span class="o-name">${esc(o.name)}</span>
+        <span class="o-price">${yen(o.price)}</span>
+        <span class="qty">
+          <button class="icon" data-act="order-dec" data-i="${i}" data-k="${k}">−</button>
+          <b>${o.qty}</b>
+          <button class="icon" data-act="order-inc" data-i="${i}" data-k="${k}">＋</button>
+        </span>
+        <span class="o-sum">${yen(o.price * o.qty)}</span>
+        <button class="icon" data-act="order-del" data-i="${i}" data-k="${k}" title="삭제">✕</button>
+      </div>`).join('');
+    const total = stopCost(s);
+    return `
+      <details class="orders" ${orders.length || s._open ? 'open' : ''} data-i="${i}">
+        <summary>${menuPlace ? '🍽️ 먹을 메뉴' : '🎟️ 지출'}${orders.length ? ` · <b>${yen(total)}</b> <span class="krw">≈ ${won(total)}</span>` : ' <span class="seg-info">추가하기</span>'}</summary>
+        ${rows}
+        ${menuPlace ? `
+          <select data-field="pick-menu" data-i="${i}" class="pick-menu">
+            ${menu.length ? `<option value="">+ 메뉴판에서 고르기…</option>${menu.map((m) => `<option value="${esc(m.id)}">${esc(m.name)} · ${yen(m.price)}</option>`).join('')}`
+              : '<option value="">메뉴판이 비어 있어요 (아래에 직접 입력하거나 장소 수정에서 등록)</option>'}
+          </select>` : ''}
+        <div class="order-add">
+          <input class="oa-name" data-i="${i}" placeholder="${menuPlace ? '메뉴 직접 입력' : '항목 (입장료, 주차비, 쇼핑…)'}" />
+          <input class="oa-price" data-i="${i}" type="number" min="0" step="10" placeholder="¥" />
+          <input class="oa-qty" data-i="${i}" type="number" min="1" value="1" title="수량" />
+          <button class="small" data-act="order-add" data-i="${i}">추가</button>
+        </div>
+        ${menuPlace ? `<label class="save-menu"><input type="checkbox" class="oa-save" data-i="${i}" checked /> 직접 입력한 메뉴를 이 가게 메뉴판에도 저장</label>` : ''}
+      </details>`;
+  }
+
   function renderPlan() {
     renderDayTabs();
     const day = currentDay();
@@ -549,6 +637,8 @@
       if (!s.seg) return;
       byMode[s.seg.mode] = (byMode[s.seg.mode] || 0) + (s.seg.minutes || 0);
     });
+    const cost = dayCosts(day);
+    const tripTotal = state.days.reduce((a, d) => a + dayCosts(d).total, 0);
     const used = new Set(day.stops.map((s) => s.placeId));
     const options = state.places
       .slice().sort((a, b) => (used.has(a.id) - used.has(b.id)) || a.name.localeCompare(b.name, 'ko'))
@@ -564,6 +654,12 @@
         장소 <b>${day.stops.length}</b>곳 · 총 이동 <b>${fmtMin(travelTotal)}</b>
         ${Object.entries(byMode).map(([m, v]) => ` · ${MODES[m].label} ${fmtMin(v)}`).join('')}
         ${times.length && times[times.length - 1].arrive ? ` · 마지막 장소 도착 ${times[times.length - 1].arrive}` : ''}
+      </div>
+      <div class="cost-summary">
+        <div class="cost-main">💴 이 날 예상 경비 <b>${yen(cost.total)}</b> <span class="krw">≈ ${won(cost.total)}</span></div>
+        <div class="cost-break">🍽️ 식비 ${yen(cost.food)} · 🚇 교통비 ${yen(cost.transport)} · 🎟️ 기타 ${yen(cost.other)}</div>
+        <div class="cost-break">전체 여행 경비 <b>${yen(tripTotal)}</b> ≈ ${won(tripTotal)}
+          · 환율 ¥100 = ₩<input type="number" id="krw-rate" min="0" step="1" value="${Math.round((state.settings.krwPerJpy || 0) * 100)}" /></div>
       </div>
       <div class="add-stop">
         <select id="add-stop-select">${options ? `<option value="">+ 저장한 장소 추가…</option>${options}` : '<option value="">먼저 장소 탭에서 장소를 저장하세요</option>'}</select>
@@ -595,6 +691,7 @@
               체류 <input type="number" min="0" step="10" data-field="stay" data-i="${i}" value="${s.stay ?? 60}" />분
             </div>
             ${parkingHtml}
+            ${ordersHtml(p, s, i)}
           </div>
           <div class="ctrl">
             <button class="icon" data-act="up" data-i="${i}" title="위로" ${i === 0 ? 'disabled' : ''}>▲</button>
@@ -619,7 +716,8 @@
               ${next ? `<a href="${gmapsDirUrl(p, next, seg.mode)}" target="_blank" rel="noopener">구글맵 길찾기 ↗</a>` : ''}
             </div>
             <div class="seg-row" style="margin-top:4px">
-              <input class="seg-note" data-field="note" data-i="${i}" value="${esc(seg.note || '')}" placeholder="메모 (예: 미도스지선 난바→우메다, ¥240)" />
+              <input class="seg-note" data-field="note" data-i="${i}" value="${esc(seg.note || '')}" placeholder="메모 (예: 미도스지선 난바→우메다)" />
+              <span class="seg-cost">교통비 ¥<input type="number" min="0" step="10" data-field="segcost" data-i="${i}" value="${seg.cost || ''}" placeholder="0" /></span>
             </div>
           </div>`;
       }
@@ -707,10 +805,52 @@
         return;
       }
       case 'recalc': refreshSegment(day, +el.dataset.i, true); return;
+      case 'order-inc': case 'order-dec': case 'order-del': {
+        const stop = day.stops[+el.dataset.i];
+        const k = +el.dataset.k;
+        const o = stop?.orders?.[k];
+        if (!o) return;
+        if (act === 'order-inc') o.qty += 1;
+        else if (act === 'order-dec') o.qty = Math.max(1, o.qty - 1);
+        else stop.orders.splice(k, 1);
+        stop._open = true;
+        save(); renderPlan();
+        return;
+      }
+      case 'order-add': {
+        const i = +el.dataset.i;
+        const stop = day.stops[i];
+        const wrap = el.closest('.orders');
+        const name = $('.oa-name', wrap).value.trim();
+        const price = Math.max(0, +$('.oa-price', wrap).value || 0);
+        const qty = Math.max(1, +$('.oa-qty', wrap).value || 1);
+        if (!name) { toast('이름을 입력해주세요'); $('.oa-name', wrap).focus(); return; }
+        const p = placeById(stop.placeId);
+        let menuId = null;
+        const saveBox = $('.oa-save', wrap);
+        if (saveBox?.checked && isMenuPlace(p)) {
+          p.menu = p.menu || [];
+          let m = p.menu.find((x) => x.name === name);
+          if (!m) { m = { id: uid(), name, price }; p.menu.push(m); }
+          else m.price = price;
+          menuId = m.id;
+        }
+        addOrder(stop, { menuId, name, price, qty });
+        save(); renderAll();
+        return;
+      }
     }
 
     if (el.classList.contains('place-item')) focusPlace(el.dataset.id);
   }, true);
+
+  function addOrder(stop, { menuId, name, price, qty }) {
+    stop.orders = stop.orders || [];
+    const same = stop.orders.find((o) => (menuId && o.menuId === menuId) || (o.name === name && o.price === price));
+    if (same) { same.qty += qty; same.price = price; }
+    else stop.orders.push({ id: uid(), menuId, name, price, qty });
+    stop._open = true;
+  }
 
   function normalizeSegs(day) {
     day.stops.forEach((s, i) => {
@@ -726,6 +866,8 @@
     if (t.id === 'day-title') { day.title = t.value.trim() || day.title; save(); renderAll(); return; }
     if (t.id === 'day-date') { day.date = t.value; save(); renderDayTabs(); return; }
     if (t.id === 'add-stop-select') { if (t.value) addToDay(t.value); return; }
+    if (t.id === 'krw-rate') { state.settings.krwPerJpy = Math.max(0, +t.value || 0) / 100; save(); renderPlan(); return; }
+    if (t.classList.contains('oa-name') || t.classList.contains('oa-price') || t.classList.contains('oa-qty') || t.classList.contains('oa-save')) return;
 
     const i = +t.dataset.i;
     const stop = day.stops[i];
@@ -745,10 +887,23 @@
         stop.seg.manual = t.value !== '';
         break;
       case 'note': stop.seg.note = t.value; save(); return;
+      case 'segcost': stop.seg.cost = Math.max(0, +t.value || 0); break;
+      case 'pick-menu': {
+        const m = (placeById(stop.placeId)?.menu || []).find((x) => x.id === t.value);
+        if (m) addOrder(stop, { menuId: m.id, name: m.name, price: m.price, qty: 1 });
+        break;
+      }
     }
     save();
     renderPlan();
     renderMap();
+  });
+
+  // 직접 입력 칸에서 Enter → 추가
+  $('#day-detail').addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || !e.target.closest('.order-add')) return;
+    e.preventDefault();
+    $('[data-act="order-add"]', e.target.closest('.order-add')).click();
   });
 
   // 일차 추가/삭제
