@@ -9,6 +9,6 @@
  * Secret key(sb_secret_…)나 service_role 키는 절대 넣지 마세요.
  */
 window.TRIP_CONFIG = {
-  supabaseUrl: '',      // 예: 'https://abcdefghijklmnop.supabase.co'
-  supabaseAnonKey: '',  // 예: 'sb_publishable_AbCdEf123...'
+  supabaseUrl: 'https://supabase.com/dashboard/project/ekfevjwxoedwldqkumig',      // 예: 'https://abcdefghijklmnop.supabase.co'
+  supabaseAnonKey: 'sb_publishable_Oaj2KKqGDz9s3mPwk0SPPg_FNHjbUfz',  // 예: 'sb_publishable_AbCdEf123...'
 };
