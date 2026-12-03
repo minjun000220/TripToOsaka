@@ -168,3 +168,23 @@ do $$ begin
   alter publication supabase_realtime add table public.trips;
 exception when duplicate_object then null; end $$;
 alter table public.trips replica identity full;
+
+-- ============ 테이블 접근 권한 ============
+-- 최근 만든 Supabase 프로젝트는 SQL로 만든 테이블에 자동으로 권한을 주지 않아
+-- "permission denied for table ..." 오류가 납니다. 로그인한 사용자에게 권한을 주고,
+-- 실제로 무엇을 보고 고칠 수 있는지는 위의 RLS 규칙이 정합니다.
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on
+  public.profiles, public.friendships, public.trips, public.trip_members, public.trip_files
+  to authenticated;
+grant execute on function public.are_friends(uuid, uuid), public.is_trip_member(uuid), public.is_trip_owner(uuid)
+  to authenticated;
+
+-- 권한 문제로 프로필이 안 만들어진 기존 계정 보정
+insert into public.profiles (id, username, display_name)
+select u.id,
+       lower(coalesce(u.raw_user_meta_data->>'username', split_part(u.email, '@', 1))),
+       coalesce(u.raw_user_meta_data->>'display_name', u.raw_user_meta_data->>'username', split_part(u.email, '@', 1))
+from auth.users u
+where not exists (select 1 from public.profiles p where p.id = u.id)
+on conflict do nothing;
