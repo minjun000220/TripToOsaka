@@ -34,7 +34,7 @@
 
   function friendlyAuthError(err) {
     const m = (err && err.message) || '';
-    if (/Invalid login credentials/i.test(m)) return '아이디 또는 비밀번호가 맞지 않아요';
+    if (/Invalid login credentials/i.test(m)) return '아이디 또는 비밀번호가 맞지 않아요. 처음이라면 위의 "회원가입" 탭에서 먼저 가입해주세요';
     if (/already registered|already exists/i.test(m)) return '이미 사용 중인 아이디예요';
     if (/Password should be/i.test(m)) return '비밀번호는 6자 이상이어야 해요';
     if (/Email not confirmed/i.test(m)) return '이메일 확인 설정이 켜져 있어요. README의 설정 방법을 확인해주세요';
