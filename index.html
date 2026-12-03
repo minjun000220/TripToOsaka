@@ -41,6 +41,7 @@
         <button class="tab active" data-tab="places"><svg class="ic" aria-hidden="true"><use href="#i-pin"/></svg>장소</button>
         <button class="tab" data-tab="plan"><svg class="ic" aria-hidden="true"><use href="#i-calendar"/></svg>일정</button>
         <button class="tab" data-tab="bookings"><svg class="ic" aria-hidden="true"><use href="#i-ticket"/></svg>예약</button>
+        <button class="tab" data-tab="talk"><svg class="ic" aria-hidden="true"><use href="#i-languages"/></svg>번역</button>
       </nav>
 
       <!-- 장소 탭 -->
@@ -86,6 +87,9 @@
         <div class="filter-row" id="booking-filter"></div>
         <div id="booking-list"></div>
       </section>
+
+      <!-- 번역 탭 (js/translate.js 가 채움) -->
+      <section id="tab-talk" class="tab-body hidden"></section>
     </aside>
 
     <main id="map"></main>
@@ -198,6 +202,7 @@
   <script src="js/geocode.js"></script>
   <script src="js/files-local.js"></script>
   <script src="js/cloud.js"></script>
+  <script src="js/translate.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

@@ -480,3 +480,79 @@ dialog.viewer[open] { display: flex; flex-direction: column; }
 .dropzone span { display: inline-flex; align-items: center; gap: 6px; }
 .sheet fieldset { min-width: 0; }
 .row2 input, .row2 select, .sheet label > input, .sheet label > select, .sheet label > textarea { width: 100%; min-width: 0; }
+
+/* ============ 번역 · 통역 ============ */
+#tab-talk { display: flex; flex-direction: column; padding-bottom: 0; }
+#tab-talk.hidden { display: none; }
+.talk-switch { display: flex; gap: 6px; margin-bottom: 12px; }
+.talk-switch button {
+  flex: 1; background: #fff; color: var(--text-2); border: 1px solid var(--line); border-radius: 12px; padding: 9px;
+}
+.talk-switch button:hover { background: var(--surface-2); }
+.talk-switch button.active { background: var(--text); border-color: var(--text); color: #fff; }
+.talk-pane { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.talk-pane.hidden, .photo-pane.hidden { display: none; }
+
+.talk-log { flex: 1; display: flex; flex-direction: column; gap: 10px; padding: 4px 0 12px; }
+.talk-empty { margin: auto; text-align: center; color: var(--muted); font-size: 13px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 32px 0; line-height: 1.6; }
+.talk-empty b { color: var(--text); font-size: 15px; }
+.bubble { max-width: 88%; border-radius: 18px; padding: 10px 12px 8px 14px; background: var(--surface-2); align-self: flex-start; border-bottom-left-radius: 6px; }
+.bubble.ko { align-self: flex-end; background: #fff3f1; border-bottom-left-radius: 18px; border-bottom-right-radius: 6px; }
+.bubble .b-src { font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 2px; }
+.bubble .b-src .icon { width: 24px; height: 24px; font-size: 12px; }
+.bubble .b-out { font-size: 18px; font-weight: 700; color: var(--text); line-height: 1.45; margin-top: 2px; word-break: keep-all; overflow-wrap: anywhere; }
+.bubble .b-err { font-size: 13px; color: #e5352b; font-weight: 600; }
+.bubble .b-actions { display: flex; gap: 4px; align-items: center; margin: 4px -4px 0; }
+.dots { color: var(--muted); font-size: 14px; font-weight: 500; }
+.dots::after { content: '…'; animation: pulse 1s infinite; }
+
+.talk-type { display: flex; gap: 6px; align-items: center; margin-bottom: 10px; }
+.talk-type input { flex: 1; min-width: 0; border-radius: 12px; }
+.talk-type .icon { font-size: 18px; width: 38px; height: 38px; background: var(--surface-3); }
+.talk-type .primary { height: 40px; width: 44px; padding: 0; }
+
+.talk-buttons {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 10px; position: sticky; bottom: 0;
+  background: linear-gradient(to top, #fff 82%, rgba(255, 255, 255, 0)); padding: 10px 0 8px;
+}
+.mic {
+  flex-direction: column; gap: 3px; padding: 14px 8px; border-radius: 18px; color: #fff; position: relative;
+}
+.mic.ko { background: linear-gradient(140deg, #ff7b5c, #ff4762); box-shadow: 0 6px 16px rgba(255, 80, 90, .3); }
+.mic.ja { background: linear-gradient(140deg, #4b8bff, #2f5fe8); box-shadow: 0 6px 16px rgba(47, 95, 232, .3); }
+.mic.ko:hover { background: linear-gradient(140deg, #ff6e4f, #f23d58); }
+.mic.ja:hover { background: linear-gradient(140deg, #3f80f8, #2853d8); }
+.mic .mic-ic { width: 44px; height: 44px; border-radius: 50%; background: rgba(255, 255, 255, .22); display: grid; place-items: center; font-size: 22px; margin-bottom: 4px; }
+.mic b { font-size: 15px; }
+.mic small { font-size: 12px; opacity: .85; font-weight: 500; }
+.mic.listening .mic-ic { background: #fff; color: #e5352b; animation: ring 1.2s infinite; }
+.mic.ja.listening .mic-ic { color: #2f5fe8; }
+@keyframes ring { 0% { box-shadow: 0 0 0 0 rgba(255, 255, 255, .7); } 100% { box-shadow: 0 0 0 16px rgba(255, 255, 255, 0); } }
+.talk-foot { display: flex; align-items: center; justify-content: space-between; padding: 0 2px; }
+.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); cursor: pointer; }
+.check input { width: 16px; height: 16px; accent-color: var(--primary); }
+#talk-support { min-height: 18px; text-align: center; color: var(--text-2); }
+
+.big-dialog { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; border-radius: 0; background: #fff; }
+.big-inner { height: 100%; display: flex; flex-direction: column; justify-content: center; padding: 32px 28px; gap: 18px; }
+.big-text { font-size: clamp(30px, 8vw, 64px); font-weight: 800; line-height: 1.35; letter-spacing: 0; color: var(--text); }
+.big-sub { font-size: 16px; color: var(--muted); }
+.big-actions { display: flex; gap: 8px; margin-top: 12px; }
+.big-actions button { flex: 1; padding: 14px; font-size: 16px; border-radius: 14px; }
+
+.photo-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.btn-link.big, label.btn-link { padding: 14px 10px; font-size: 14px; border-radius: 14px; cursor: pointer; display: inline-flex; justify-content: center; gap: 6px; font-weight: 700; }
+label.btn-link.primary { background: var(--primary); color: #fff; box-shadow: 0 4px 12px rgba(255, 90, 78, .28); }
+label.btn-link.secondary { background: var(--surface-3); color: var(--text-2); }
+.photo-progress { margin: 18px 0; text-align: center; font-size: 13px; color: var(--text-2); }
+.photo-progress .bar { height: 6px; border-radius: 6px; background: var(--surface-3); overflow: hidden; }
+.photo-progress .bar span { display: block; height: 100%; background: var(--primary); transition: width .3s; }
+.photo-img { width: 100%; border-radius: 14px; margin: 12px 0 8px; display: block; border: 1px solid var(--line); }
+.ocr-lines { list-style: none; padding: 0; margin: 8px 0 24px; display: flex; flex-direction: column; gap: 6px; }
+.ocr-lines li { display: flex; gap: 10px; align-items: flex-start; padding: 10px 6px 10px 10px; background: var(--surface-2); border-radius: 12px; }
+.ocr-lines li > div { flex: 1; min-width: 0; }
+.ocr-lines .n { width: 22px; height: 22px; border-radius: 50%; background: var(--primary); color: #fff; font-size: 12px; font-weight: 800; display: grid; place-items: center; flex-shrink: 0; margin-top: 1px; }
+.ocr-lines .ko { font-size: 15px; font-weight: 700; }
+.ocr-lines .ja { font-size: 12.5px; color: var(--muted); margin-top: 2px; }
+.tab { font-size: 13.5px; gap: 5px; padding: 8px 4px; }
+#panel[data-tab="talk"] .trip-bar { display: none; }

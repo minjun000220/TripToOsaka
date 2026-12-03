@@ -1014,9 +1014,12 @@
   document.querySelectorAll('.tab').forEach((btn) => btn.addEventListener('click', () => {
     ui.tab = btn.dataset.tab;
     document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b === btn));
-    $('#tab-places').classList.toggle('hidden', ui.tab !== 'places');
-    $('#tab-plan').classList.toggle('hidden', ui.tab !== 'plan');
-    $('#tab-bookings').classList.toggle('hidden', ui.tab !== 'bookings');
+    document.querySelectorAll('#panel > .tab-body').forEach((el) => el.classList.toggle('hidden', el.id !== 'tab-' + ui.tab));
+    panelEl.dataset.tab = ui.tab;
+    if (ui.tab === 'talk') {
+      if (isMobile()) setSheet('full');
+      return;
+    }
     renderAll();
     $('#tab-' + ui.tab).scrollTop = 0;
     if (isMobile() && panelEl.dataset.sheet === 'peek') setSheet('half');
@@ -2133,6 +2136,7 @@
 
   // ---------- 시작 ----------
   renderAll.deferIfTyping = true;
+  if (window.Translate) Translate.TalkUI.init();
   renderAll();
   if (state.places.length) fitToVisible();
   state.days.forEach(refreshDaySegments);
