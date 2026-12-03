@@ -2,8 +2,10 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#ffffff" />
   <title>Trip To Osaka · 오사카 여행 플래너</title>
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css" />
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" />
   <link rel="stylesheet" href="css/style.css" />
@@ -12,34 +14,53 @@
   <div id="app">
     <aside id="panel">
       <header class="panel-header">
-        <h1>🏯 Trip To Osaka</h1>
+        <div class="brand">
+          <span class="brand-mark">⛩</span>
+          <div>
+            <div class="brand-name">Trip To Osaka</div>
+            <div class="brand-sub">오사카 여행 플래너</div>
+          </div>
+        </div>
         <div class="header-actions">
-          <button id="btn-export" class="ghost" title="JSON으로 백업">내보내기</button>
-          <label class="ghost file-btn" title="JSON 백업 불러오기">불러오기
-            <input id="input-import" type="file" accept="application/json" hidden />
-          </label>
+          <div class="menu-wrap">
+            <button id="btn-more" class="icon-btn" title="더보기" aria-label="더보기">⋯</button>
+            <div id="more-menu" class="menu hidden">
+              <button id="btn-export">📤 JSON 백업 내보내기</button>
+              <label class="menu-item">📥 JSON 백업 불러오기<input id="input-import" type="file" accept="application/json" hidden /></label>
+            </div>
+          </div>
+          <button id="btn-account" class="account-chip">로그인</button>
         </div>
       </header>
 
-      <nav class="tabs">
-        <button class="tab active" data-tab="places">📍 장소</button>
-        <button class="tab" data-tab="plan">🗓️ 일정</button>
+      <!-- 여행 선택 / 동기화 상태 -->
+      <div id="trip-bar" class="trip-bar"></div>
+
+      <nav class="tabs" role="tablist">
+        <button class="tab active" data-tab="places"><span>📍</span>장소</button>
+        <button class="tab" data-tab="plan"><span>🗓️</span>일정</button>
+        <button class="tab" data-tab="bookings"><span>🎫</span>예약·티켓</button>
       </nav>
 
       <!-- 장소 탭 -->
       <section id="tab-places" class="tab-body">
         <form id="search-form" class="search">
-          <input id="search-input" type="search" placeholder="장소 검색 (예: 도톤보리, Kuromon Market)" autocomplete="off" />
-          <button type="submit">검색</button>
+          <span class="search-icon">🔍</span>
+          <input id="search-input" type="search" placeholder="장소 검색 (예: 도톤보리, 구로몬 시장)" autocomplete="off" />
+          <button type="submit" class="primary">검색</button>
         </form>
         <ul id="search-results" class="search-results"></ul>
-        <p class="hint">💡 지도를 클릭하면 그 위치를 장소로 저장할 수 있어요.</p>
+        <div class="hint-row">
+          <p class="hint">이름·주소·구글맵 링크·좌표로 찾거나, 지도를 클릭해서 저장하세요</p>
+          <button id="btn-add-manual" class="secondary small">＋ 직접 추가</button>
+        </div>
 
         <div class="filter-row" id="category-filter"></div>
         <ul id="place-list" class="place-list"></ul>
         <div id="place-empty" class="empty">
-          아직 저장된 장소가 없어요.<br />
-          <button id="btn-sample" class="ghost">예시 장소 불러오기</button>
+          <div class="empty-emoji">🗺️</div>
+          아직 저장된 장소가 없어요
+          <button id="btn-sample" class="secondary">예시 장소 불러오기</button>
         </div>
       </section>
 
@@ -47,28 +68,43 @@
       <section id="tab-plan" class="tab-body hidden">
         <div class="day-bar">
           <div id="day-tabs" class="day-tabs"></div>
-          <button id="btn-add-day" class="small">+ 일차</button>
+          <button id="btn-add-day" class="secondary small">＋ 일차</button>
         </div>
         <div id="day-detail"></div>
+      </section>
+
+      <!-- 예약·티켓 탭 -->
+      <section id="tab-bookings" class="tab-body hidden">
+        <div class="section-head">
+          <div>
+            <h3>예약 · 티켓 보관함</h3>
+            <p class="hint">항공권, 숙소, USJ 티켓 등 예약 정보와 PDF·사진을 모아두세요</p>
+          </div>
+          <button id="btn-add-booking" class="primary small">＋ 추가</button>
+        </div>
+        <div class="filter-row" id="booking-filter"></div>
+        <div id="booking-list"></div>
       </section>
     </aside>
 
     <main id="map"></main>
   </div>
 
-  <!-- 장소 편집 다이얼로그 -->
+  <!-- 장소 편집 -->
   <dialog id="place-dialog">
-    <form id="place-form" method="dialog">
+    <form id="place-form" method="dialog" class="sheet">
       <h2 id="place-dialog-title">장소 저장</h2>
       <label>이름 <input name="name" required /></label>
       <label>카테고리 <select name="category" id="place-category"></select></label>
-      <label>주소 <input name="address" /></label>
+      <label>주소 · 구글맵 링크
+        <div class="inline-form"><input name="address" placeholder="예: 大阪市中央区道頓堀1-6-14" /><button type="button" id="btn-geocode" class="secondary">위치 찾기</button></div>
+      </label>
       <label>메모 <textarea name="memo" rows="2" placeholder="대표 메뉴, 영업시간, 예약 여부 등"></textarea></label>
       <label>링크 <input name="url" type="url" placeholder="https://" /></label>
       <fieldset id="menu-fieldset">
         <legend>🍽️ 메뉴판 (가격은 엔화)</legend>
         <div id="menu-rows"></div>
-        <button type="button" id="btn-menu-add" class="ghost small">+ 메뉴 추가</button>
+        <button type="button" id="btn-menu-add" class="secondary small">＋ 메뉴 추가</button>
       </fieldset>
       <fieldset>
         <legend>🅿️ 주차장 정보</legend>
@@ -84,10 +120,70 @@
       <div class="dialog-actions">
         <button type="button" id="btn-place-delete" class="danger">삭제</button>
         <span class="spacer"></span>
-        <button type="button" id="btn-place-cancel" class="ghost">취소</button>
-        <button type="submit" id="btn-place-save">저장</button>
+        <button type="button" id="btn-place-cancel" class="secondary">취소</button>
+        <button type="submit" id="btn-place-save" class="primary">저장</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- 예약 편집 -->
+  <dialog id="booking-dialog">
+    <form id="booking-form" method="dialog" class="sheet">
+      <h2 id="booking-dialog-title">예약 추가</h2>
+      <div class="type-picker" id="booking-type"></div>
+      <label>이름 <input name="title" required placeholder="예: 인천→간사이 대한항공 KE723" /></label>
+      <div class="row2">
+        <label><span id="booking-date-label">날짜</span> <input name="date" type="date" /></label>
+        <label>시간 <input name="time" type="time" /></label>
+      </div>
+      <div class="row2" id="booking-end-row">
+        <label><span id="booking-end-label">종료 날짜</span> <input name="endDate" type="date" /></label>
+        <label>종료 시간 <input name="endTime" type="time" /></label>
+      </div>
+      <label>예약 번호 <input name="confirmation" placeholder="예약·확인 번호, PNR 등" autocomplete="off" /></label>
+      <div class="row2">
+        <label>금액 <input name="amount" type="number" min="0" step="1" placeholder="0" /></label>
+        <label>통화 <select name="currency"><option value="KRW">₩ 원</option><option value="JPY">¥ 엔</option></select></label>
+      </div>
+      <label>연결할 장소 <select name="placeId" id="booking-place"></select></label>
+      <label>메모 <textarea name="memo" rows="2" placeholder="좌석, 수하물, 체크인 방법, 동행자 등"></textarea></label>
+      <fieldset>
+        <legend>📎 파일 (PDF · 사진)</legend>
+        <div id="booking-files" class="file-grid"></div>
+        <label class="dropzone">
+          <input id="booking-file-input" type="file" accept="application/pdf,image/*" multiple hidden />
+          <span>＋ 티켓 PDF·사진 추가</span>
+          <small>파일당 최대 50MB</small>
+        </label>
+      </fieldset>
+      <div class="dialog-actions">
+        <button type="button" id="btn-booking-delete" class="danger">삭제</button>
+        <span class="spacer"></span>
+        <button type="button" id="btn-booking-cancel" class="secondary">취소</button>
+        <button type="submit" id="btn-booking-save" class="primary">저장</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 계정 -->
+  <dialog id="account-dialog">
+    <div class="sheet" id="account-body"></div>
+  </dialog>
+
+  <!-- 여행 공유 -->
+  <dialog id="share-dialog">
+    <div class="sheet" id="share-body"></div>
+  </dialog>
+
+  <!-- 파일 미리보기 -->
+  <dialog id="viewer-dialog" class="viewer">
+    <div class="viewer-bar">
+      <span id="viewer-title"></span>
+      <span class="spacer"></span>
+      <a id="viewer-open" target="_blank" rel="noopener" class="secondary small btn-link">새 탭에서 열기</a>
+      <button id="viewer-close" class="icon-btn" aria-label="닫기">✕</button>
+    </div>
+    <div id="viewer-content"></div>
   </dialog>
 
   <div id="toast"></div>
@@ -95,7 +191,11 @@
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
   <script src="https://unpkg.com/@maplibre/maplibre-gl-leaflet@0.1.4/leaflet-maplibre-gl.js"></script>
+  <script src="js/config.js"></script>
   <script src="js/ko-labels.js"></script>
+  <script src="js/geocode.js"></script>
+  <script src="js/files-local.js"></script>
+  <script src="js/cloud.js"></script>
   <script src="js/app.js"></script>
 </body>
 </html>

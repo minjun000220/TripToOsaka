@@ -41,29 +41,45 @@
   const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 
   function defaultState() {
-    return { places: [], days: [{ id: uid(), date: '', title: '1일차', stops: [] }], settings: { krwPerJpy: 9.0 } };
+    return { places: [], days: [{ id: uid(), date: '', title: '1일차', stops: [] }], bookings: [], settings: { krwPerJpy: 9.0 } };
   }
 
-  function loadState() {
+  // 저장 데이터의 모양을 맞춤 (옛 버전 데이터·클라우드 데이터 공통)
+  function normalizeState(s) {
+    if (!s || typeof s !== 'object') return defaultState();
+    s.places = Array.isArray(s.places) ? s.places : [];
+    s.days = Array.isArray(s.days) && s.days.length ? s.days : defaultState().days;
+    s.bookings = Array.isArray(s.bookings) ? s.bookings : [];
+    s.settings = { krwPerJpy: 9.0, ...(s.settings || {}) };
+    return s;
+  }
+
+  function loadLocalState() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      if (!raw) return defaultState();
-      const s = JSON.parse(raw);
-      if (!Array.isArray(s.places) || !Array.isArray(s.days)) return defaultState();
-      if (s.days.length === 0) s.days.push(defaultState().days[0]);
-      s.settings = { krwPerJpy: 9.0, ...(s.settings || {}) };
-      return s;
+      return raw ? normalizeState(JSON.parse(raw)) : defaultState();
     } catch (e) {
       console.warn('저장 데이터 읽기 실패', e);
       return defaultState();
     }
   }
 
-  let state = loadState();
-  const ui = { tab: 'places', dayId: state.days[0].id, filter: 'all', editingId: null, pendingLatLng: null };
+  let state = loadLocalState();
+  const ui = { tab: 'places', dayId: state.days[0].id, filter: 'all', bookingFilter: 'all', editingId: null, pendingLatLng: null };
+
+  // 저장 위치: 로그인 전에는 이 기기(localStorage), 로그인 후에는 선택한 여행(클라우드)
+  const sync = {
+    mode: 'local', tripId: null, title: '', ownerId: null, role: null, version: 0, base: null,
+    timer: null, saving: false, dirty: false, status: 'saved', unsubscribe: null, trips: [], members: [],
+  };
 
   function save() {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    if (sync.mode === 'cloud') {
+      localStorage.setItem(`tripToOsaka.cloudCache.${sync.tripId}`, JSON.stringify(state));
+      scheduleCloudSave();
+    } else {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    }
   }
 
   const placeById = (id) => state.places.find((p) => p.id === id);
@@ -504,46 +520,31 @@
     }
   }
 
-  // ---------- 장소 검색 (Nominatim) ----------
+  // ---------- 장소 검색 (주소·가게 이름·구글맵 링크·좌표, js/geocode.js) ----------
   async function searchPlaces(query) {
     const list = $('#search-results');
     list.innerHTML = '<li>검색 중…</li>';
-    const b = OSAKA_BOUNDS;
-    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=ko,ja,en`
-      + `&viewbox=${b.west},${b.north},${b.east},${b.south}&bounded=1&q=${encodeURIComponent(query)}`;
-    try {
-      const res = await fetch(url);
-      const data = await res.json();
-      if (!data.length) { list.innerHTML = '<li>결과가 없어요. 영어/일본어로도 검색해보세요.</li>'; return; }
-      list.innerHTML = data.map((r, i) => `
-        <li data-i="${i}"><b>${esc(r.name || r.display_name.split(',')[0])}</b><span>${esc(r.display_name)}</span></li>`).join('');
-      list.querySelectorAll('li').forEach((li) => {
-        li.addEventListener('click', () => {
-          const r = data[+li.dataset.i];
-          const lat = +r.lat, lng = +r.lon;
-          map.setView([lat, lng], 17);
-          tempLayer.clearLayers();
-          const name = r.name || r.display_name.split(',')[0];
-          L.marker([lat, lng]).addTo(tempLayer).bindPopup(`
-            <div class="popup-title">${esc(name)}</div><div style="color:#666">${esc(r.display_name)}</div>
-            <div class="popup-actions"><button data-act="new-at" data-lat="${lat}" data-lng="${lng}"
-              data-name="${esc(name)}" data-address="${esc(r.display_name)}" data-cat="${guessCategory(r)}">📍 장소로 저장</button></div>`).openPopup();
-        });
-      });
-    } catch (e) {
-      console.error(e);
-      list.innerHTML = '<li>검색에 실패했어요. 잠시 후 다시 시도해주세요.</li>';
+    const { results, message } = await Geo.search(query);
+    if (!results.length) {
+      list.innerHTML = `<li>${esc(message || '결과가 없어요.')}<br><span>일본어 주소(예: 大阪市中央区道頓堀1-6-14)나 구글맵 링크를 붙여넣어 보세요.
+        지도를 직접 클릭하거나 아래 “＋ 직접 추가”로도 저장할 수 있어요.</span></li>`;
+      return;
     }
-  }
-
-  function guessCategory(r) {
-    const t = `${r.category}:${r.type}`;
-    if (/restaurant|fast_food|food_court|bar|pub/.test(t)) return 'food';
-    if (/cafe|ice_cream|bakery/.test(t)) return 'cafe';
-    if (/shop|mall|department|marketplace/.test(t)) return 'shopping';
-    if (/hotel|hostel|guest_house|apartment/.test(t)) return 'hotel';
-    if (/tourism|attraction|museum|castle|historic|theme_park|viewpoint|park/.test(t)) return 'sight';
-    return 'etc';
+    list.innerHTML = results.map((r, i) => `
+      <li data-i="${i}"><b>${esc(r.name)} <small class="src">${esc(r.source)}</small></b><span>${esc(r.address)}</span></li>`).join('')
+      + '<li class="close-results" data-close-results>검색 결과 닫기</li>';
+    list.querySelectorAll('li[data-i]').forEach((li) => {
+      li.addEventListener('click', () => {
+        const r = results[+li.dataset.i];
+        map.setView([r.lat, r.lng], 17);
+        tempLayer.clearLayers();
+        L.marker([r.lat, r.lng]).addTo(tempLayer).bindPopup(`
+          <div class="popup-title">${esc(r.name)}</div><div style="color:#666">${esc(r.address)}</div>
+          <div class="popup-actions"><button data-act="new-at" data-lat="${r.lat}" data-lng="${r.lng}"
+            data-name="${esc(r.name)}" data-address="${esc(r.address)}" data-cat="${r.cat}">📍 장소로 저장</button></div>`).openPopup();
+      });
+    });
+    list.querySelector('[data-close-results]').addEventListener('click', () => { list.innerHTML = ''; });
   }
 
   // ---------- 장소 다이얼로그 ----------
@@ -570,11 +571,42 @@
     form.parkingLng.value = pk.lng ?? '';
     renderMenuRows(p.menu || []);
     toggleMenuFieldset();
-    $('#place-coords').textContent = `좌표: ${(+p.lat).toFixed(5)}, ${(+p.lng).toFixed(5)}`;
+    showPlaceCoords();
     $('#btn-place-delete').classList.toggle('hidden', !place);
     dlg.showModal();
     form.name.focus();
   }
+
+  function showPlaceCoords() {
+    const { lat, lng } = ui.pendingLatLng || {};
+    $('#place-coords').textContent = isFinite(lat) && lat !== null && lat !== undefined
+      ? `📍 위치: ${(+lat).toFixed(5)}, ${(+lng).toFixed(5)}`
+      : '📍 위치가 아직 없어요 · 주소를 입력하고 “위치 찾기”를 눌러주세요';
+  }
+
+  async function geocodeAddressField() {
+    const q = form.address.value.trim() || form.name.value.trim();
+    if (!q) { toast('주소나 이름을 먼저 입력해주세요'); return false; }
+    const btn = $('#btn-geocode');
+    btn.disabled = true; btn.textContent = '찾는 중…';
+    try {
+      const { results, message } = await Geo.search(q);
+      if (!results.length) { toast(message || '위치를 찾지 못했어요. 일본어 주소나 구글맵 링크로 시도해보세요'); return false; }
+      const r = results[0];
+      ui.pendingLatLng = { lat: r.lat, lng: r.lng };
+      if (!form.address.value.trim() || Geo.parseCoords(form.address.value)) form.address.value = r.address;
+      showPlaceCoords();
+      map.setView([r.lat, r.lng], 17);
+      tempLayer.clearLayers();
+      L.marker([r.lat, r.lng]).addTo(tempLayer);
+      toast(`위치를 찾았어요: ${r.name}`);
+      return true;
+    } finally {
+      btn.disabled = false; btn.textContent = '위치 찾기';
+    }
+  }
+  $('#btn-geocode').addEventListener('click', geocodeAddressField);
+  $('#btn-add-manual').addEventListener('click', () => openPlaceDialog(null, {}));
 
   // 메뉴 편집 (맛집·카페)
   function menuRowHtml(m = {}) {
@@ -605,8 +637,10 @@
     if (e.target.closest('[data-menu-del]')) e.target.closest('.menu-row').remove();
   });
 
-  form.addEventListener('submit', (e) => {
+  form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const hasLoc = ui.pendingLatLng && isFinite(ui.pendingLatLng.lat) && ui.pendingLatLng.lat !== null;
+    if (!ui.editingId && !hasLoc && !(await geocodeAddressField())) return;
     const data = {
       name: form.name.value.trim(),
       category: form.category.value,
@@ -673,7 +707,7 @@
       const dayNames = state.days.filter((d) => d.stops.some((s) => s.placeId === p.id)).map((d) => d.title);
       return `
         <li class="place-item" data-id="${p.id}">
-          <div class="emoji">${c.emoji}</div>
+          <div class="emoji" style="background:${c.color}1f">${c.emoji}</div>
           <div class="info">
             <div class="name">${esc(p.name)}</div>
             <div class="sub">${esc(p.memo || p.address || '')}</div>
@@ -681,6 +715,7 @@
               ${dayNames.map((n) => `<span class="badge">${esc(n)}</span>`).join('')}
               ${p.parking?.name ? `<span class="badge parking">🅿️ ${esc(p.parking.name)}</span>` : ''}
               ${isMenuPlace(p) && p.menu?.length ? `<span class="badge menu">🍽️ 메뉴 ${p.menu.length}개</span>` : ''}
+              ${state.bookings.some((b) => b.placeId === p.id) ? '<span class="badge booking">🎫 예약 있음</span>' : ''}
             </div>
           </div>
           <div class="actions">
@@ -777,7 +812,12 @@
       byMode[s.seg.mode] = (byMode[s.seg.mode] || 0) + (s.seg.minutes || 0);
     });
     const cost = dayCosts(day);
-    const tripTotal = state.days.reduce((a, d) => a + dayCosts(d).total, 0);
+    const tripYen = state.days.reduce((a, d) => a + dayCosts(d).total, 0);
+    const bookingKrw = bookingsTotalKrw();
+    const tripKrw = tripYen * (state.settings.krwPerJpy || 0) + bookingKrw;
+    const lastArrive = times.length ? times[times.length - 1].arrive : '';
+    const todaysBookings = day.date ? state.bookings.filter((b) => b.date === day.date || (b.endDate === day.date && b.type === 'hotel'))
+      .sort((a, b) => (a.time || '').localeCompare(b.time || '')) : [];
     const used = new Set(day.stops.map((s) => s.placeId));
     const options = state.places
       .slice().sort((a, b) => (used.has(a.id) - used.has(b.id)) || a.name.localeCompare(b.name, 'ko'))
@@ -789,17 +829,32 @@
         <input type="date" id="day-date" value="${esc(day.date)}" />
         <button class="icon" id="btn-del-day" title="이 일차 삭제">🗑</button>
       </div>
-      <div class="day-summary">
-        장소 <b>${day.stops.length}</b>곳 · 총 이동 <b>${fmtMin(travelTotal)}</b>
-        ${Object.entries(byMode).map(([m, v]) => ` · ${MODES[m].label} ${fmtMin(v)}`).join('')}
-        ${times.length && times[times.length - 1].arrive ? ` · 마지막 장소 도착 ${times[times.length - 1].arrive}` : ''}
+      <div class="summary-cards">
+        <div class="summary-card">
+          <div class="summary-label">🚶 이동 · 장소 ${day.stops.length}곳</div>
+          <div class="summary-value">${fmtMin(travelTotal)}</div>
+          <div class="summary-sub">${Object.entries(byMode).map(([m, v]) => `${MODES[m].label} ${fmtMin(v)}`).join('<br>') || '이동 없음'}
+            ${lastArrive ? `<br>마지막 도착 ${lastArrive}` : ''}</div>
+        </div>
+        <div class="summary-card cost">
+          <div class="summary-label">💴 이 날 예상 경비</div>
+          <div class="summary-value">${yen(cost.total)}</div>
+          <div class="summary-sub">≈ ${won(cost.total)}<br>식비 ${yen(cost.food)} · 교통 ${yen(cost.transport)} · 기타 ${yen(cost.other)}</div>
+        </div>
+        <div class="trip-total">
+          <span>전체 여행 경비 <b>₩${krwFmt(tripKrw)}</b> <span class="krw">(일정 ${yen(tripYen)}${bookingKrw ? ` + 예약 ₩${krwFmt(bookingKrw)}` : ''})</span></span>
+          <span>환율 ¥100 = ₩<input type="number" id="krw-rate" min="0" step="1" value="${Math.round((state.settings.krwPerJpy || 0) * 100)}" /></span>
+        </div>
       </div>
-      <div class="cost-summary">
-        <div class="cost-main">💴 이 날 예상 경비 <b>${yen(cost.total)}</b> <span class="krw">≈ ${won(cost.total)}</span></div>
-        <div class="cost-break">🍽️ 식비 ${yen(cost.food)} · 🚇 교통비 ${yen(cost.transport)} · 🎟️ 기타 ${yen(cost.other)}</div>
-        <div class="cost-break">전체 여행 경비 <b>${yen(tripTotal)}</b> ≈ ${won(tripTotal)}
-          · 환율 ¥100 = ₩<input type="number" id="krw-rate" min="0" step="1" value="${Math.round((state.settings.krwPerJpy || 0) * 100)}" /></div>
-      </div>
+      ${todaysBookings.length ? `<div class="day-bookings">${todaysBookings.map((b) => {
+        const t = BOOKING_TYPES[b.type] || BOOKING_TYPES.etc;
+        const isCheckout = b.type === 'hotel' && b.endDate === day.date && b.date !== day.date;
+        return `<div class="day-booking" data-act="open-booking" data-id="${b.id}">
+          <span class="when">${esc((isCheckout ? b.endTime : b.time) || '종일')}</span>
+          <span>${t.emoji} <b>${esc(b.title)}</b>${isCheckout ? ' (체크아웃)' : ''}</span>
+          ${b.files?.length ? `<span class="clip">📎 ${b.files.length}</span>` : ''}
+        </div>`;
+      }).join('')}</div>` : ''}
       <div class="add-stop">
         <select id="add-stop-select">${options ? `<option value="">+ 저장한 장소 추가…</option>${options}` : '<option value="">먼저 장소 탭에서 장소를 저장하세요</option>'}</select>
       </div>`;
@@ -862,15 +917,29 @@
       }
     });
 
-    if (!day.stops.length) html += '<div class="empty">이 날의 일정이 비어 있어요.<br>위에서 장소를 추가하거나, 지도의 장소 팝업에서 “+ 추가”를 눌러주세요.</div>';
+    if (!day.stops.length) html += '<div class="empty"><div class="empty-emoji">🗓️</div>이 날의 일정이 비어 있어요<br><small>위에서 장소를 추가하거나, 지도의 장소 팝업에서 “+ 추가”를 눌러주세요</small></div>';
     $('#day-detail').innerHTML = html;
   }
 
   function renderAll() {
+    // 입력 중인 칸이 있으면(친구의 실시간 수정 등) 입력이 끝난 뒤 다시 그림
+    const active = document.activeElement;
+    if (renderAll.deferIfTyping && active && active.closest('#panel') && /INPUT|TEXTAREA|SELECT/.test(active.tagName)) {
+      renderAll.pending = true;
+      return;
+    }
+    renderAll.pending = false;
     renderPlaces();
     renderPlan();
+    renderBookings();
+    renderTripBar();
     renderMap();
   }
+  document.addEventListener('focusout', () => setTimeout(() => {
+    if (renderAll.pending && !(document.activeElement && document.activeElement.closest('#panel input, #panel textarea, #panel select'))) {
+      renderAll.deferIfTyping = false; renderAll(); renderAll.deferIfTyping = true;
+    }
+  }, 50));
 
   // ---------- 이벤트 ----------
   // 탭 전환
@@ -879,6 +948,7 @@
     document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b === btn));
     $('#tab-places').classList.toggle('hidden', ui.tab !== 'places');
     $('#tab-plan').classList.toggle('hidden', ui.tab !== 'plan');
+    $('#tab-bookings').classList.toggle('hidden', ui.tab !== 'bookings');
     renderAll();
     if (ui.tab === 'plan') fitToVisible();
   }));
@@ -944,6 +1014,7 @@
         return;
       }
       case 'recalc': refreshSegment(day, +el.dataset.i, true); return;
+      case 'open-booking': openBookingDialog(state.bookings.find((b) => b.id === el.dataset.id)); return;
       case 'order-inc': case 'order-dec': case 'order-del': {
         const stop = day.stops[+el.dataset.i];
         const k = +el.dataset.k;
@@ -1085,6 +1156,8 @@
   });
 
   // 내보내기 / 불러오기
+  $('#btn-more').addEventListener('click', (e) => { e.stopPropagation(); $('#more-menu').classList.toggle('hidden'); });
+  document.addEventListener('click', (e) => { if (!e.target.closest('.menu-wrap')) $('#more-menu').classList.add('hidden'); });
   $('#btn-export').addEventListener('click', () => {
     const blob = new Blob([JSON.stringify(state, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
@@ -1100,8 +1173,8 @@
     try {
       const data = JSON.parse(await file.text());
       if (!Array.isArray(data.places) || !Array.isArray(data.days) || !data.days.length) throw new Error('형식 오류');
-      if (!confirm('현재 데이터를 불러온 파일로 바꿀까요?')) return;
-      state = data;
+      if (!confirm('현재 여행 데이터를 불러온 파일로 바꿀까요?')) return;
+      state = normalizeState(data);
       ui.dayId = state.days[0].id;
       save(); renderAll(); fitToVisible();
       toast('불러오기 완료');
@@ -1112,8 +1185,852 @@
     }
   });
 
+  // =====================================================================
+  // 예약 · 티켓 보관함 (PDF·사진 첨부)
+  // =====================================================================
+  const BOOKING_TYPES = {
+    flight:     { label: '항공권',      emoji: '✈️', color: '#3182f6', start: '출발', end: '도착' },
+    hotel:      { label: '숙소',        emoji: '🏨', color: '#00a37a', start: '체크인', end: '체크아웃' },
+    ticket:     { label: '티켓·입장권', emoji: '🎟️', color: '#8b5cf6', start: '이용일', end: null },
+    restaurant: { label: '식당 예약',   emoji: '🍽️', color: '#ff5b4f', start: '예약일', end: null },
+    transport:  { label: '교통·패스',   emoji: '🚄', color: '#f59e0b', start: '사용 시작', end: '사용 종료' },
+    car:        { label: '렌터카',      emoji: '🚗', color: '#0ea5e9', start: '대여', end: '반납' },
+    etc:        { label: '기타',        emoji: '📎', color: '#6b7280', start: '날짜', end: '종료' },
+  };
+  const MAX_FILE_MB = 50;
+  const krwFmt = (n) => (Math.round((n || 0) / 100) * 100).toLocaleString('ko-KR');
+  const newFileId = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0; return (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+  }));
+  const isImage = (f) => /^image\//.test(f.mime || '');
+  const isPdf = (f) => f.mime === 'application/pdf' || /\.pdf$/i.test(f.name || '');
+  const fmtSize = (b) => (b > 1024 * 1024 ? `${(b / 1024 / 1024).toFixed(1)}MB` : `${Math.max(1, Math.round(b / 1024))}KB`);
+
+  function bookingsTotalKrw() {
+    return state.bookings.reduce((a, b) => {
+      const amt = +b.amount || 0;
+      return a + (b.currency === 'JPY' ? amt * (state.settings.krwPerJpy || 0) : amt);
+    }, 0);
+  }
+
+  function fmtDate(d) {
+    if (!d) return '';
+    const dt = new Date(d + 'T00:00:00');
+    if (isNaN(dt)) return d;
+    return `${dt.getMonth() + 1}월 ${dt.getDate()}일 (${'일월화수목금토'[dt.getDay()]})`;
+  }
+
+  // ---- 파일 URL (이 기기: IndexedDB / 클라우드: 서명된 임시 URL) ----
+  const fileUrlCache = new Map();
+  async function getFileUrl(f) {
+    const hit = fileUrlCache.get(f.id);
+    if (hit && hit.exp > Date.now()) return hit.url;
+    let url;
+    if (f.store === 'cloud') {
+      if (sync.mode !== 'cloud') throw new Error('로그인해야 볼 수 있는 파일이에요');
+      url = await Cloud.fileUrl(sync.tripId, f.id, f.name);
+      fileUrlCache.set(f.id, { url, exp: Date.now() + 50 * 60 * 1000 });
+    } else {
+      const blob = await LocalFiles.get(f.id);
+      if (!blob) throw new Error('이 기기에 파일이 없어요 (다른 기기에서 추가한 파일일 수 있어요)');
+      url = URL.createObjectURL(blob);
+      fileUrlCache.set(f.id, { url, exp: Infinity });
+    }
+    return url;
+  }
+
+  async function storeFile(file) {
+    const id = newFileId();
+    const meta = { id, name: file.name, mime: file.type || '', size: file.size, addedAt: Date.now() };
+    if (sync.mode === 'cloud') {
+      await Cloud.uploadFile(sync.tripId, id, file);
+      meta.store = 'cloud';
+    } else {
+      await LocalFiles.put(id, file);
+      meta.store = 'local';
+    }
+    return meta;
+  }
+
+  async function removeStoredFile(f) {
+    try {
+      if (f.store === 'cloud') { if (sync.mode === 'cloud') await Cloud.deleteFile(sync.tripId, f.id, f.name); }
+      else await LocalFiles.remove(f.id);
+    } catch (e) { console.warn('파일 삭제 실패', e); }
+    fileUrlCache.delete(f.id);
+  }
+
+  function fileTileHtml(f, { removable = false, pending = false } = {}) {
+    return `<div class="file-tile ${pending ? 'pending' : ''}" data-act="${pending ? '' : 'view-file'}" data-file="${esc(f.id)}" title="${esc(f.name)} · ${fmtSize(f.size || 0)}">
+      ${isImage(f) ? `<img data-thumb="${esc(f.id)}" alt="" ${f._preview ? `src="${f._preview}"` : ''} />` : ''}
+      <span class="ft-icon">${isPdf(f) ? '📄' : isImage(f) ? '🖼️' : '📎'}</span>
+      <span class="ft-name">${esc(f.name)}</span>
+      ${removable ? `<button type="button" class="ft-del" data-file-del="${esc(f.id)}" title="삭제">✕</button>` : ''}
+    </div>`;
+  }
+
+  // 화면에 그려진 사진 썸네일 채우기
+  function loadThumbs(root) {
+    root.querySelectorAll('img[data-thumb]:not([src])').forEach(async (img) => {
+      const f = findFileMeta(img.dataset.thumb);
+      if (!f) return;
+      try { img.src = await getFileUrl(f); } catch { img.remove(); }
+    });
+  }
+
+  function findFileMeta(id) {
+    for (const b of state.bookings) {
+      const f = (b.files || []).find((x) => x.id === id);
+      if (f) return f;
+    }
+    return null;
+  }
+
+  function renderBookings() {
+    const types = Object.keys(BOOKING_TYPES).filter((k) => state.bookings.some((b) => b.type === k));
+    $('#booking-filter').innerHTML = state.bookings.length ? [['all', '전체']].concat(types.map((k) => [k, `${BOOKING_TYPES[k].emoji} ${BOOKING_TYPES[k].label}`]))
+      .map(([k, l]) => `<button class="chip ${ui.bookingFilter === k ? 'active' : ''}" data-bfilter="${k}">${l}</button>`).join('') : '';
+
+    const list = state.bookings.filter((b) => ui.bookingFilter === 'all' || b.type === ui.bookingFilter)
+      .slice().sort((a, b) => `${a.date || '9999'}${a.time || ''}`.localeCompare(`${b.date || '9999'}${b.time || ''}`));
+    if (!state.bookings.length) {
+      $('#booking-list').innerHTML = `<div class="empty"><div class="empty-emoji">🎫</div>아직 저장된 예약이 없어요
+        <small>비행기 표, 호텔 바우처, 유니버설 스튜디오 티켓 PDF나<br>캡처 사진을 예약 정보와 함께 보관하세요</small>
+        <button class="primary" data-act="new-booking">＋ 첫 예약 추가하기</button></div>`;
+      return;
+    }
+    const groups = new Map();
+    list.forEach((b) => {
+      const key = b.date || '';
+      if (!groups.has(key)) groups.set(key, []);
+      groups.get(key).push(b);
+    });
+    $('#booking-list').innerHTML = [...groups.entries()].map(([date, items]) => `
+      <div class="booking-group">
+        <h4>${date ? fmtDate(date) : '날짜 미정'}</h4>
+        ${items.map(bookingCardHtml).join('')}
+      </div>`).join('');
+    loadThumbs($('#booking-list'));
+  }
+
+  function bookingCardHtml(b) {
+    const t = BOOKING_TYPES[b.type] || BOOKING_TYPES.etc;
+    const place = b.placeId ? placeById(b.placeId) : null;
+    const when = [
+      b.date ? `${t.start} ${fmtDate(b.date)}${b.time ? ' ' + b.time : ''}` : (b.time || ''),
+      (b.endDate || b.endTime) && t.end ? `${t.end} ${b.endDate && b.endDate !== b.date ? fmtDate(b.endDate) : ''}${b.endTime ? ' ' + b.endTime : ''}` : '',
+    ].filter(Boolean).join(' → ');
+    const amount = +b.amount ? (b.currency === 'JPY' ? yen(b.amount) : `₩${(+b.amount).toLocaleString('ko-KR')}`) : '';
+    return `
+      <div class="booking-card" data-act="open-booking" data-id="${b.id}">
+        <div class="bc-top">
+          <div class="bc-icon" style="background:${t.color}1a">${t.emoji}</div>
+          <div class="bc-main">
+            <div class="bc-type" style="color:${t.color}">${t.label}</div>
+            <div class="bc-title">${esc(b.title)}</div>
+            ${when ? `<div class="bc-when">${esc(when)}</div>` : ''}
+            ${place ? `<div class="bc-when">📍 ${esc(place.name)}</div>` : ''}
+          </div>
+          ${amount ? `<div class="bc-amount">${amount}</div>` : ''}
+        </div>
+        <div class="bc-bottom">${b.confirmation ? `<div class="conf">예약번호 <code>${esc(b.confirmation)}</code>
+            <button class="icon" data-act="copy" data-text="${esc(b.confirmation)}" title="복사">⧉</button></div>` : ''}${b.memo ? `<div class="bc-memo">${esc(b.memo)}</div>` : ''}${b.files?.length ? `<div class="file-grid">${b.files.map((f) => fileTileHtml(f)).join('')}</div>` : ''}</div>
+      </div>`;
+  }
+
+  // ---- 예약 편집 다이얼로그 ----
+  const bdlg = $('#booking-dialog');
+  const bform = $('#booking-form');
+  const bdraft = { booking: null, type: 'flight', files: [], pending: [], removed: [] };
+
+  function renderBookingTypePicker() {
+    $('#booking-type').innerHTML = Object.entries(BOOKING_TYPES).map(([k, t]) =>
+      `<button type="button" class="${bdraft.type === k ? 'active' : ''}" data-btype="${k}">${t.emoji} ${t.label}</button>`).join('');
+    const t = BOOKING_TYPES[bdraft.type];
+    $('#booking-date-label').textContent = `${t.start} 날짜`;
+    $('#booking-end-label').textContent = `${t.end || '종료'} 날짜`;
+    $('#booking-end-row').classList.toggle('hidden', !t.end);
+    bform.title.placeholder = {
+      flight: '예: 인천→간사이 KE723', hotel: '예: 호텔 그레이스리 난바', ticket: '예: 유니버설 스튜디오 재팬 1데이 + 익스프레스 4',
+      restaurant: '예: 하리주 도톤보리 본점 19시 2명', transport: '예: 간사이 레일패스 2일권', car: '예: 토요타 렌터카 간사이공항점', etc: '예: 여행자 보험',
+    }[bdraft.type];
+  }
+
+  function renderBookingFiles() {
+    $('#booking-files').innerHTML = bdraft.files.map((f) => fileTileHtml(f, { removable: true }))
+      .concat(bdraft.pending.map((f) => fileTileHtml(f.meta, { removable: true, pending: true }))).join('');
+    loadThumbs($('#booking-files'));
+  }
+
+  function openBookingDialog(b, preset = {}) {
+    bdraft.booking = b || null;
+    bdraft.type = b ? b.type : (preset.type || 'flight');
+    bdraft.files = b ? (b.files || []).slice() : [];
+    bdraft.pending = [];
+    bdraft.removed = [];
+    $('#booking-dialog-title').textContent = b ? '예약 수정' : '예약 추가';
+    bform.title.value = b?.title || '';
+    bform.date.value = b?.date || preset.date || '';
+    bform.time.value = b?.time || '';
+    bform.endDate.value = b?.endDate || '';
+    bform.endTime.value = b?.endTime || '';
+    bform.confirmation.value = b?.confirmation || '';
+    bform.amount.value = b?.amount || '';
+    bform.currency.value = b?.currency || 'KRW';
+    bform.memo.value = b?.memo || '';
+    $('#booking-place').innerHTML = '<option value="">(없음)</option>' + state.places
+      .map((p) => `<option value="${p.id}">${CATEGORIES[p.category]?.emoji || ''} ${esc(p.name)}</option>`).join('');
+    bform.placeId.value = b?.placeId || '';
+    $('#btn-booking-delete').classList.toggle('hidden', !b);
+    $('#btn-booking-save').disabled = false;
+    $('#btn-booking-save').textContent = '저장';
+    renderBookingTypePicker();
+    renderBookingFiles();
+    bdlg.showModal();
+  }
+
+  $('#booking-type').addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-btype]');
+    if (!btn) return;
+    bdraft.type = btn.dataset.btype;
+    renderBookingTypePicker();
+  });
+
+  $('#booking-file-input').addEventListener('change', (e) => {
+    for (const file of e.target.files) {
+      if (file.size > MAX_FILE_MB * 1024 * 1024) { toast(`'${file.name}'은(는) ${MAX_FILE_MB}MB를 넘어요`); continue; }
+      const meta = { id: 'pending-' + uid(), name: file.name, mime: file.type, size: file.size };
+      if (/^image\//.test(file.type)) meta._preview = URL.createObjectURL(file);
+      bdraft.pending.push({ file, meta });
+    }
+    e.target.value = '';
+    renderBookingFiles();
+  });
+
+  $('#booking-files').addEventListener('click', (e) => {
+    const del = e.target.closest('[data-file-del]');
+    if (!del) return;
+    e.preventDefault(); e.stopPropagation();
+    const id = del.dataset.fileDel;
+    const pi = bdraft.pending.findIndex((p) => p.meta.id === id);
+    if (pi >= 0) bdraft.pending.splice(pi, 1);
+    else {
+      const fi = bdraft.files.findIndex((f) => f.id === id);
+      if (fi >= 0) bdraft.removed.push(...bdraft.files.splice(fi, 1));
+    }
+    renderBookingFiles();
+  }, true);
+
+  bform.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const title = bform.title.value.trim();
+    if (!title) return;
+    const btn = $('#btn-booking-save');
+    btn.disabled = true;
+    try {
+      const uploaded = [];
+      for (let i = 0; i < bdraft.pending.length; i++) {
+        btn.textContent = `업로드 중… (${i + 1}/${bdraft.pending.length})`;
+        uploaded.push(await storeFile(bdraft.pending[i].file));
+      }
+      for (const f of bdraft.removed) await removeStoredFile(f);
+      const data = {
+        type: bdraft.type, title,
+        date: bform.date.value, time: bform.time.value,
+        endDate: BOOKING_TYPES[bdraft.type].end ? bform.endDate.value : '',
+        endTime: BOOKING_TYPES[bdraft.type].end ? bform.endTime.value : '',
+        confirmation: bform.confirmation.value.trim(),
+        amount: Math.max(0, +bform.amount.value || 0), currency: bform.currency.value,
+        placeId: bform.placeId.value || null,
+        memo: bform.memo.value.trim(),
+        files: bdraft.files.concat(uploaded),
+        updatedAt: Date.now(),
+      };
+      if (bdraft.booking) {
+        const target = state.bookings.find((b) => b.id === bdraft.booking.id);
+        if (target) Object.assign(target, data); else state.bookings.push({ id: bdraft.booking.id, ...data });
+      } else state.bookings.push({ id: uid(), createdAt: Date.now(), ...data });
+      save();
+      bdlg.close();
+      renderAll();
+      toast(uploaded.length ? `저장했어요 · 파일 ${uploaded.length}개 업로드` : '저장했어요');
+    } catch (err) {
+      console.error(err);
+      toast(err.message || '저장에 실패했어요');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '저장';
+    }
+  });
+
+  $('#btn-booking-cancel').addEventListener('click', () => bdlg.close());
+  $('#btn-booking-delete').addEventListener('click', async () => {
+    const b = bdraft.booking;
+    if (!b || !confirm(`'${b.title}' 예약을 삭제할까요?${b.files?.length ? `\n첨부 파일 ${b.files.length}개도 함께 삭제됩니다.` : ''}`)) return;
+    for (const f of b.files || []) await removeStoredFile(f);
+    state.bookings = state.bookings.filter((x) => x.id !== b.id);
+    save();
+    bdlg.close();
+    renderAll();
+  });
+  $('#btn-add-booking').addEventListener('click', () => openBookingDialog(null, { type: ui.bookingFilter !== 'all' ? ui.bookingFilter : 'flight' }));
+
+  // ---- 파일 보기 ----
+  const vdlg = $('#viewer-dialog');
+  async function openFileViewer(f) {
+    $('#viewer-title').textContent = f.name;
+    $('#viewer-content').innerHTML = '<span style="color:#fff">불러오는 중…</span>';
+    vdlg.showModal();
+    try {
+      const url = await getFileUrl(f);
+      $('#viewer-open').href = url;
+      $('#viewer-content').innerHTML = isImage(f) ? `<img src="${url}" alt="${esc(f.name)}" />`
+        : isPdf(f) ? `<iframe src="${url}" title="${esc(f.name)}"></iframe>`
+          : `<a class="btn-link secondary" href="${url}" download="${esc(f.name)}">파일 내려받기</a>`;
+    } catch (err) {
+      $('#viewer-content').innerHTML = `<span style="color:#fff">${esc(err.message)}</span>`;
+    }
+  }
+  $('#viewer-close').addEventListener('click', () => vdlg.close());
+  vdlg.addEventListener('close', () => { $('#viewer-content').innerHTML = ''; });
+
+  // 예약 탭의 클릭 (필터, 새 예약, 파일 보기, 복사)
+  document.addEventListener('click', (e) => {
+    const bf = e.target.closest('[data-bfilter]');
+    if (bf) { ui.bookingFilter = bf.dataset.bfilter; renderBookings(); return; }
+    if (e.target.closest('[data-file-del]')) return;
+    const el = e.target.closest('[data-act="view-file"], [data-act="copy"], [data-act="new-booking"]');
+    if (!el) return;
+    e.stopPropagation();
+    if (el.dataset.act === 'new-booking') { openBookingDialog(null); return; }
+    if (el.dataset.act === 'copy') {
+      navigator.clipboard?.writeText(el.dataset.text).then(() => toast('예약번호를 복사했어요'), () => toast(el.dataset.text));
+      return;
+    }
+    const f = findFileMeta(el.dataset.file) || bdraft.files.find((x) => x.id === el.dataset.file);
+    if (f) openFileViewer(f);
+  }, true);
+
+  // =====================================================================
+  // 계정 · 친구
+  // =====================================================================
+  const adlg = $('#account-dialog');
+  const avatarHtml = (p, cls = '') => `<span class="avatar ${cls}">${esc(((p && (p.display_name || p.username)) || '?').slice(0, 1).toUpperCase())}</span>`;
+  let authTab = 'login';
+
+  function renderAccountChip() {
+    const chip = $('#btn-account');
+    const p = Cloud.profile;
+    if (Cloud.user && p) {
+      chip.classList.add('logged-in');
+      chip.innerHTML = `${avatarHtml(p)} ${esc(p.display_name || p.username)}`;
+    } else {
+      chip.classList.remove('logged-in');
+      chip.textContent = '로그인';
+    }
+  }
+
+  async function openAccountDialog() {
+    adlg.showModal();
+    await renderAccountDialog();
+  }
+
+  async function renderAccountDialog() {
+    const body = $('#account-body');
+    if (!Cloud.configured) {
+      body.innerHTML = `
+        <h2>로그인 · 친구와 공유</h2>
+        <div class="notice">
+          로그인과 친구 공유 기능을 쓰려면 사이트 관리자가 <b>Supabase</b>(무료)를 한 번 연결해야 해요.<br><br>
+          1. supabase.com 에서 프로젝트 만들기<br>
+          2. SQL Editor에서 <code>supabase/schema.sql</code> 실행<br>
+          3. <code>js/config.js</code>에 Project URL과 anon key 입력<br><br>
+          자세한 방법은 저장소의 README를 참고하세요. 그 전까지는 이 기기에만 저장돼요.
+        </div>
+        <div class="dialog-actions"><span class="spacer"></span><button class="secondary" data-close>닫기</button></div>`;
+      return;
+    }
+    if (!Cloud.client) {
+      body.innerHTML = '<h2>연결 중…</h2><p class="hint">잠시만 기다려주세요</p>';
+      return;
+    }
+    if (!Cloud.user) {
+      body.innerHTML = `
+        <h2>${authTab === 'login' ? '로그인' : '회원가입'}</h2>
+        <div class="auth-tabs">
+          <button type="button" class="${authTab === 'login' ? 'active' : ''}" data-auth-tab="login">로그인</button>
+          <button type="button" class="${authTab === 'signup' ? 'active' : ''}" data-auth-tab="signup">회원가입</button>
+        </div>
+        <form id="auth-form" class="sheet" style="padding:0;overflow:visible">
+          <label>아이디 <input name="loginId" autocomplete="username" required placeholder="영문 소문자·숫자·_ 3~20자" /></label>
+          ${authTab === 'signup' ? '<label>이름 (친구에게 보이는 이름) <input name="name" placeholder="예: 민준" /></label>' : ''}
+          <label>비밀번호 <input name="pw" type="password" autocomplete="${authTab === 'login' ? 'current-password' : 'new-password'}" required minlength="6" placeholder="6자 이상" /></label>
+          <p class="form-error" id="auth-error"></p>
+          <div class="dialog-actions" style="position:static">
+            <button type="button" class="secondary" data-close>닫기</button><span class="spacer"></span>
+            <button type="submit" class="primary">${authTab === 'login' ? '로그인' : '가입하고 시작하기'}</button>
+          </div>
+        </form>
+        ${authTab === 'signup' ? '<p class="hint">가입하면 친구에게 아이디를 알려주고 일정을 함께 편집할 수 있어요.</p>' : ''}`;
+      body.querySelector('[name=loginId]').focus();
+      return;
+    }
+
+    const p = Cloud.profile || { username: '?' };
+    body.innerHTML = `
+      <div class="profile-card">${avatarHtml(p, 'lg')}
+        <div><div class="pc-name">${esc(p.display_name || p.username)}</div>
+        <div class="pc-id">아이디 @${esc(p.username)} <button class="icon" data-act="copy" data-text="${esc(p.username)}" title="아이디 복사">⧉</button></div></div>
+        <span class="spacer"></span><button class="secondary small" id="btn-logout">로그아웃</button>
+      </div>
+      <h3>친구 추가</h3>
+      <form class="inline-form" id="friend-form">
+        <input name="fid" placeholder="친구 아이디 입력" autocomplete="off" />
+        <button class="primary" type="submit">요청</button>
+      </form>
+      <div id="friend-lists"><p class="hint">불러오는 중…</p></div>
+      <div class="dialog-actions"><span class="spacer"></span><button class="secondary" data-close>닫기</button></div>`;
+    await renderFriendLists();
+  }
+
+  async function renderFriendLists() {
+    const box = $('#friend-lists');
+    if (!box) return;
+    try {
+      const fr = await Cloud.listFriends();
+      const row = (u, actions) => `<li>${avatarHtml(u)}<span class="p-name">${esc(u.display_name || u.username)}<small>@${esc(u.username)}</small></span>${actions}</li>`;
+      box.innerHTML = `
+        ${fr.incoming.length ? `<h3>받은 친구 요청</h3><ul class="people">${fr.incoming.map((u) => row(u,
+          `<button class="primary small" data-friend-accept="${u.id}">수락</button><button class="secondary small" data-friend-remove="${u.id}">거절</button>`)).join('')}</ul>` : ''}
+        <h3>내 친구 ${fr.friends.length}명</h3>
+        <ul class="people">${fr.friends.map((u) => row(u, `<button class="icon" data-friend-remove="${u.id}" title="친구 삭제">✕</button>`)).join('')
+          || '<li class="empty-row">아직 친구가 없어요. 친구 아이디로 요청을 보내보세요</li>'}</ul>
+        ${fr.outgoing.length ? `<h3>보낸 요청</h3><ul class="people">${fr.outgoing.map((u) => row(u,
+          `<span class="role-tag">대기 중</span><button class="icon" data-friend-remove="${u.id}" title="요청 취소">✕</button>`)).join('')}</ul>` : ''}`;
+    } catch (err) {
+      box.innerHTML = `<p class="form-error">${esc(err.message)}</p>`;
+    }
+  }
+
+  $('#btn-account').addEventListener('click', openAccountDialog);
+
+  $('#account-body').addEventListener('click', async (e) => {
+    const t = e.target;
+    if (t.closest('[data-close]')) { adlg.close(); return; }
+    const tab = t.closest('[data-auth-tab]');
+    if (tab) { authTab = tab.dataset.authTab; renderAccountDialog(); return; }
+    if (t.closest('#btn-logout')) {
+      if (sync.dirty) await cloudSave();
+      await Cloud.signOut();
+      adlg.close();
+      leaveCloud();
+      toast('로그아웃했어요');
+      return;
+    }
+    const acc = t.closest('[data-friend-accept]');
+    const rem = t.closest('[data-friend-remove]');
+    try {
+      if (acc) { await Cloud.acceptFriend(acc.dataset.friendAccept); toast('친구가 되었어요'); await renderFriendLists(); }
+      if (rem) { await Cloud.removeFriend(rem.dataset.friendRemove); await renderFriendLists(); }
+    } catch (err) { toast(err.message); }
+  });
+
+  $('#account-body').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const formId = f.getAttribute('id');
+    if (formId === 'friend-form') {
+      try {
+        const r = await Cloud.requestFriend(f.fid.value);
+        toast(r.accepted ? `${r.target.display_name || r.target.username}님과 친구가 되었어요` : `${r.target.display_name || r.target.username}님에게 친구 요청을 보냈어요`);
+        f.fid.value = '';
+        await renderFriendLists();
+      } catch (err) { toast(err.message); }
+      return;
+    }
+    if (formId === 'auth-form') {
+      const err = $('#auth-error');
+      const btn = f.querySelector('[type=submit]');
+      err.textContent = '';
+      btn.disabled = true;
+      try {
+        if (authTab === 'signup') await Cloud.signUp(f.loginId.value, f.pw.value, f.elements.name.value.trim());
+        else await Cloud.signIn(f.loginId.value, f.pw.value);
+        adlg.close();
+        await enterCloud();
+        toast(`${Cloud.profile?.display_name || Cloud.profile?.username || ''}님, 환영해요!`);
+      } catch (ex) {
+        err.textContent = ex.message;
+      } finally {
+        btn.disabled = false;
+      }
+    }
+  });
+
+  // =====================================================================
+  // 여행(일정) 선택 · 공유 · 실시간 동기화
+  // =====================================================================
+  const clone = (o) => JSON.parse(JSON.stringify(o));
+  const localHasContent = () => {
+    const l = loadLocalState();
+    return l.places.length > 0 || l.bookings.length > 0 || l.days.some((d) => d.stops.length);
+  };
+
+  function setSyncStatus(s) {
+    sync.status = s;
+    const dot = $('.trip-bar .sync-dot');
+    if (dot) {
+      dot.className = `sync-dot ${s === 'saved' ? '' : s}`;
+      dot.title = { saved: '저장됨', saving: '저장 중…', error: '저장 실패 · 다시 시도 중' }[s];
+    }
+  }
+
+  function renderTripBar() {
+    renderAccountChip();
+    const bar = $('#trip-bar');
+    if (sync.mode !== 'cloud') {
+      bar.innerHTML = `<span class="sync-dot" title="이 기기에 저장됨"></span>
+        <div class="local-note"><b>이 기기에만 저장 중</b><br>${Cloud.user ? '여행을 불러오는 중…' : '로그인하면 친구와 함께 편집할 수 있어요'}</div>`;
+      return;
+    }
+    const others = sync.members.filter((m) => m.id !== Cloud.user?.id);
+    bar.innerHTML = `<span class="sync-dot ${sync.status === 'saved' ? '' : sync.status}"></span>
+      <select id="trip-select" title="여행 선택">
+        ${sync.trips.map((t) => `<option value="${t.id}" ${t.id === sync.tripId ? 'selected' : ''}>${esc(t.title)}${t.role === 'owner' ? '' : ` · ${esc(t.owner?.display_name || t.owner?.username || '친구')}님의 여행`}</option>`).join('')}
+        <option value="__new">＋ 새 여행 만들기</option>
+        ${localHasContent() ? '<option value="__upload">📤 이 기기에 있던 일정 올리기</option>' : ''}
+      </select>
+      ${others.length ? `<span class="members-stack" data-act="open-share" title="함께 편집 중: ${esc(others.map((m) => m.display_name || m.username).join(', '))}">${others.slice(0, 3).map((m) => avatarHtml(m)).join('')}</span>` : ''}
+      <button class="secondary small" data-act="open-share">👥 공유</button>`;
+  }
+
+  document.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-act="open-account"], [data-act="open-share"]');
+    if (!el) return;
+    if (el.dataset.act === 'open-account') openAccountDialog();
+    else openShareDialog();
+  });
+
+  $('#trip-bar').addEventListener('change', async (e) => {
+    if (e.target.id !== 'trip-select') return;
+    const v = e.target.value;
+    if (v === '__new') {
+      const title = prompt('새 여행 이름', '오사카 여행');
+      if (!title) { renderTripBar(); return; }
+      const trip = await Cloud.createTrip(title.trim(), defaultState());
+      await refreshTrips();
+      await openTrip(trip.id);
+    } else if (v === '__upload') {
+      const title = prompt('올릴 여행 이름', '오사카 여행 (이 기기)');
+      if (!title) { renderTripBar(); return; }
+      const id = await uploadLocalAsTrip(title.trim());
+      await refreshTrips();
+      await openTrip(id);
+    } else await openTrip(v);
+  });
+
+  async function refreshTrips() { sync.trips = await Cloud.listTrips(); }
+
+  // 친구가 나를 여행에 초대하면 목록에 나타나도록 주기적으로·창 포커스 때 새로고침
+  async function pollTrips() {
+    if (sync.mode !== 'cloud' || !Cloud.user || document.activeElement?.id === 'trip-select') return;
+    try {
+      const before = new Set(sync.trips.map((t) => t.id));
+      await refreshTrips();
+      const added = sync.trips.filter((t) => !before.has(t.id) && t.role !== 'owner');
+      if (added.length) toast(`'${added[0].title}' 여행에 초대받았어요 · 위쪽 목록에서 선택하세요`);
+      if (added.length || sync.trips.length !== before.size) renderTripBar();
+      if (!sync.trips.some((t) => t.id === sync.tripId)) { toast('이 여행에서 나가게 되었어요'); await enterCloud(); }
+    } catch (e) { console.warn(e); }
+  }
+  window.addEventListener('focus', pollTrips);
+  setInterval(pollTrips, 30000);
+
+  // 이 기기에 있던 일정을 계정의 새 여행으로 업로드 (첨부 파일 포함)
+  async function uploadLocalAsTrip(title) {
+    const data = loadLocalState();
+    const trip = await Cloud.createTrip(title, data);
+    let n = 0;
+    for (const b of data.bookings) {
+      for (const f of b.files || []) {
+        if (f.store === 'cloud') continue;
+        const blob = await LocalFiles.get(f.id);
+        if (!blob) continue;
+        const file = new File([blob], f.name, { type: f.mime || blob.type });
+        await Cloud.uploadFile(trip.id, f.id, file);
+        f.store = 'cloud';
+        n++;
+      }
+    }
+    if (n) await Cloud.saveTrip(trip.id, title, data, trip.version);
+    toast(`이 기기의 일정을 '${title}'(으)로 올렸어요${n ? ` · 파일 ${n}개` : ''}`);
+    return trip.id;
+  }
+
+  async function openTrip(id) {
+    if (sync.dirty) await cloudSave();
+    if (sync.unsubscribe) { sync.unsubscribe(); sync.unsubscribe = null; }
+    const row = await Cloud.loadTrip(id);
+    sync.mode = 'cloud';
+    sync.tripId = row.id;
+    sync.title = row.title;
+    sync.ownerId = row.owner_id;
+    sync.version = row.version;
+    sync.dirty = false;
+    state = normalizeState(row.data);
+    sync.base = clone(state);
+    sync.role = row.owner_id === Cloud.user.id ? 'owner' : 'editor';
+    ui.dayId = state.days[0].id;
+    fileUrlCache.clear();
+    localStorage.setItem(`tripToOsaka.lastTrip.${Cloud.user.id}`, row.id);
+    try { sync.members = await Cloud.listMembers(row.id); } catch { sync.members = []; }
+    sync.unsubscribe = Cloud.subscribeTrip(row.id, onRemoteUpdate);
+    setSyncStatus('saved');
+    renderAll();
+    fitToVisible();
+    state.days.forEach(refreshDaySegments);
+  }
+
+  async function enterCloud() {
+    try {
+      await refreshTrips();
+      let id = localStorage.getItem(`tripToOsaka.lastTrip.${Cloud.user.id}`);
+      if (!sync.trips.some((t) => t.id === id)) id = sync.trips[0]?.id;
+      if (!id) {
+        // 첫 로그인: 이 기기에 있던 일정이 있으면 옮길지 물어봄
+        if (localHasContent() && confirm('이 기기에 있던 장소·일정·예약을 내 계정으로 옮길까요?\n(옮기면 친구와 공유할 수 있어요)')) {
+          id = await uploadLocalAsTrip('오사카 여행');
+        } else {
+          id = (await Cloud.createTrip('오사카 여행', defaultState())).id;
+        }
+        await refreshTrips();
+      }
+      await openTrip(id);
+    } catch (err) {
+      console.error(err);
+      toast(err.message || '여행을 불러오지 못했어요');
+    }
+  }
+
+  function leaveCloud() {
+    if (sync.unsubscribe) { sync.unsubscribe(); sync.unsubscribe = null; }
+    Object.assign(sync, { mode: 'local', tripId: null, title: '', version: 0, base: null, dirty: false, trips: [], members: [] });
+    clearTimeout(sync.timer);
+    state = loadLocalState();
+    ui.dayId = state.days[0].id;
+    fileUrlCache.clear();
+    renderAll();
+  }
+
+  // ---- 저장 & 충돌 병합 ----
+  // 같은 항목을 두 사람이 동시에 고친 경우에만 내 수정이 우선, 나머지는 서로의 수정을 모두 살림
+  function mergeList(base = [], local = [], remote = []) {
+    const B = new Map(base.map((x) => [x.id, JSON.stringify(x)]));
+    const L = new Map(local.map((x) => [x.id, x]));
+    const R = new Map(remote.map((x) => [x.id, x]));
+    const ids = local.map((x) => x.id).concat(remote.map((x) => x.id).filter((id) => !L.has(id)));
+    const out = [];
+    for (const id of ids) {
+      const b = B.get(id), l = L.get(id), r = R.get(id);
+      const lChanged = l ? JSON.stringify(l) !== b : b !== undefined;
+      const rChanged = r ? JSON.stringify(r) !== b : b !== undefined;
+      if (l && r) out.push(lChanged ? l : r);
+      else if (l) { if (b === undefined || lChanged) out.push(l); } // 상대가 지웠고 나는 안 고쳤으면 삭제
+      else if (r) { if (b === undefined || rChanged) out.push(r); } // 내가 지웠고 상대가 안 고쳤으면 삭제
+    }
+    return out;
+  }
+
+  function mergeState(base, local, remote) {
+    base = normalizeState(clone(base || defaultState()));
+    const merged = {
+      ...remote,
+      places: mergeList(base.places, local.places, remote.places),
+      days: mergeList(base.days, local.days, remote.days),
+      bookings: mergeList(base.bookings, local.bookings, remote.bookings),
+      settings: JSON.stringify(local.settings) !== JSON.stringify(base.settings) ? local.settings : remote.settings,
+    };
+    if (!merged.days.length) merged.days = defaultState().days;
+    return merged;
+  }
+
+  function scheduleCloudSave() {
+    sync.dirty = true;
+    setSyncStatus('saving');
+    clearTimeout(sync.timer);
+    sync.timer = setTimeout(cloudSave, 700);
+  }
+
+  async function cloudSave() {
+    clearTimeout(sync.timer);
+    if (sync.mode !== 'cloud' || !sync.dirty) return;
+    if (sync.saving) { sync.timer = setTimeout(cloudSave, 400); return; }
+    sync.saving = true;
+    sync.dirty = false;
+    const tripId = sync.tripId;
+    const snapshot = clone(state);
+    try {
+      let res = await Cloud.saveTrip(tripId, sync.title, snapshot, sync.version);
+      let savedData = snapshot;
+      for (let attempt = 0; res.conflict && attempt < 3; attempt++) {
+        // 그 사이 친구가 저장함 → 최신 내용과 합쳐서 다시 저장
+        const remote = await Cloud.loadTrip(tripId);
+        savedData = mergeState(sync.base, snapshot, normalizeState(remote.data));
+        sync.title = remote.title;
+        res = await Cloud.saveTrip(tripId, remote.title, savedData, remote.version);
+        if (!res.conflict) {
+          // 저장하는 동안 내가 더 고친 내용도 살림
+          state = normalizeState(mergeState(snapshot, state, savedData));
+          if (!state.days.some((d) => d.id === ui.dayId)) ui.dayId = state.days[0].id;
+          renderAll();
+        }
+      }
+      if (res.conflict) throw new Error('동시 수정이 계속 겹쳐요');
+      if (sync.tripId !== tripId) return;
+      sync.version = res.version;
+      sync.base = savedData;
+      setSyncStatus(sync.dirty ? 'saving' : 'saved');
+    } catch (err) {
+      console.error(err);
+      sync.dirty = true;
+      setSyncStatus('error');
+      sync.timer = setTimeout(cloudSave, 5000);
+    } finally {
+      sync.saving = false;
+      if (sync.dirty && sync.status !== 'error') sync.timer = setTimeout(cloudSave, 300);
+    }
+  }
+
+  function onRemoteUpdate(row) {
+    if (sync.mode !== 'cloud' || row.id !== sync.tripId || row.version <= sync.version) return;
+    const remote = normalizeState(row.data);
+    state = (sync.dirty || sync.saving) ? normalizeState(mergeState(sync.base, state, remote)) : remote;
+    sync.base = clone(remote);
+    sync.version = row.version;
+    sync.title = row.title;
+    const t = sync.trips.find((x) => x.id === row.id);
+    if (t) t.title = row.title;
+    if (!state.days.some((d) => d.id === ui.dayId)) ui.dayId = state.days[0].id;
+    renderAll();
+    if (row.updated_by && row.updated_by !== Cloud.user?.id) {
+      const who = sync.members.find((m) => m.id === row.updated_by);
+      toast(`${who ? (who.display_name || who.username) : '친구'}님이 일정을 수정했어요`);
+    }
+  }
+
+  // 창을 닫기 전에 저장 안 된 내용이 있으면 경고
+  window.addEventListener('beforeunload', (e) => {
+    if (sync.mode === 'cloud' && (sync.dirty || sync.saving)) { cloudSave(); e.preventDefault(); e.returnValue = ''; }
+  });
+
+  // ---- 공유 다이얼로그 ----
+  const sdlg = $('#share-dialog');
+  async function openShareDialog() {
+    if (sync.mode !== 'cloud') { openAccountDialog(); return; }
+    sdlg.showModal();
+    $('#share-body').innerHTML = '<h2>여행 공유</h2><p class="hint">불러오는 중…</p>';
+    await renderShareDialog();
+  }
+
+  async function renderShareDialog() {
+    const isOwner = sync.role === 'owner';
+    let friends = [];
+    try {
+      sync.members = await Cloud.listMembers(sync.tripId);
+      if (isOwner) friends = (await Cloud.listFriends()).friends;
+    } catch (err) { toast(err.message); }
+    const memberIds = new Set(sync.members.map((m) => m.id));
+    const candidates = friends.filter((f) => !memberIds.has(f.id));
+    $('#share-body').innerHTML = `
+      <h2>여행 공유</h2>
+      ${isOwner ? `<label>여행 이름<div class="inline-form"><input id="trip-title" value="${esc(sync.title)}" /><button class="secondary" id="btn-rename">변경</button></div></label>`
+        : `<p class="hint"><b>${esc(sync.title)}</b> · 친구가 만든 여행이에요. 함께 편집할 수 있어요.</p>`}
+      <h3>함께하는 사람 ${sync.members.length}명</h3>
+      <ul class="people">${sync.members.map((m) => `<li>${avatarHtml(m)}
+        <span class="p-name">${esc(m.display_name || m.username)}<small>@${esc(m.username)}</small></span>
+        <span class="role-tag">${m.role === 'owner' ? '만든 사람' : '편집 가능'}</span>
+        ${isOwner && m.role !== 'owner' ? `<button class="icon" data-member-remove="${m.id}" title="내보내기">✕</button>` : ''}</li>`).join('')}</ul>
+      ${isOwner ? `<h3>친구 초대</h3>
+        ${candidates.length ? `<div class="inline-form"><select id="invite-select">${candidates.map((f) => `<option value="${f.id}">${esc(f.display_name || f.username)} (@${esc(f.username)})</option>`).join('')}</select>
+          <button class="primary" id="btn-invite">초대</button></div>
+          <p class="hint">초대한 친구는 바로 이 여행을 보고 수정할 수 있어요.</p>`
+          : `<p class="hint">초대할 친구가 없어요. 오른쪽 위 계정 메뉴에서 친구 아이디로 먼저 친구를 추가하세요.</p>`}` : ''}
+      <div class="dialog-actions">
+        ${isOwner ? '<button class="danger" id="btn-trip-delete">여행 삭제</button>' : '<button class="danger" id="btn-trip-leave">여행에서 나가기</button>'}
+        <span class="spacer"></span><button class="secondary" data-close>닫기</button>
+      </div>`;
+  }
+
+  $('#share-body').addEventListener('click', async (e) => {
+    const t = e.target;
+    try {
+      if (t.closest('[data-close]')) { sdlg.close(); return; }
+      if (t.closest('#btn-rename')) {
+        const title = $('#trip-title').value.trim();
+        if (!title) return;
+        sync.title = title;
+        const trip = sync.trips.find((x) => x.id === sync.tripId);
+        if (trip) trip.title = title;
+        sync.dirty = true;
+        await cloudSave();
+        renderTripBar();
+        toast('여행 이름을 바꿨어요');
+        return;
+      }
+      if (t.closest('#btn-invite')) {
+        await Cloud.addMember(sync.tripId, $('#invite-select').value);
+        toast('친구를 초대했어요');
+        await renderShareDialog(); renderTripBar();
+        return;
+      }
+      const rm = t.closest('[data-member-remove]');
+      if (rm) {
+        if (!confirm('이 친구를 여행에서 내보낼까요?')) return;
+        await Cloud.removeMember(sync.tripId, rm.dataset.memberRemove);
+        await renderShareDialog(); renderTripBar();
+        return;
+      }
+      if (t.closest('#btn-trip-delete')) {
+        if (!confirm(`'${sync.title}' 여행을 완전히 삭제할까요?\n함께하는 친구들도 더 이상 볼 수 없어요.`)) return;
+        for (const b of state.bookings) for (const f of b.files || []) await removeStoredFile(f);
+        await Cloud.deleteTrip(sync.tripId);
+        sdlg.close();
+        localStorage.removeItem(`tripToOsaka.lastTrip.${Cloud.user.id}`);
+        sync.dirty = false;
+        await enterCloud();
+        return;
+      }
+      if (t.closest('#btn-trip-leave')) {
+        if (!confirm(`'${sync.title}' 여행에서 나갈까요?`)) return;
+        await Cloud.removeMember(sync.tripId, Cloud.user.id);
+        sdlg.close();
+        sync.dirty = false;
+        await enterCloud();
+      }
+    } catch (err) { toast(err.message); }
+  });
+
+  async function startCloud() {
+    renderTripBar();
+    if (!Cloud.configured) return;
+    try {
+      await Cloud.init((user) => {
+        if (user && sync.mode !== 'cloud') enterCloud();
+        else if (!user && sync.mode === 'cloud') leaveCloud();
+        renderTripBar();
+      });
+      renderTripBar();
+      if (Cloud.user) await enterCloud();
+    } catch (err) {
+      console.error(err);
+      toast('로그인 서버에 연결하지 못했어요 · 이 기기 모드로 계속해요');
+    }
+  }
+
   // ---------- 시작 ----------
+  renderAll.deferIfTyping = true;
   renderAll();
   if (state.places.length) fitToVisible();
   state.days.forEach(refreshDaySegments);
+  startCloud();
 })();
