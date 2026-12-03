@@ -48,17 +48,17 @@ python3 -m http.server 8000
 2. 왼쪽 메뉴 **SQL Editor** → 이 저장소의 [`supabase/schema.sql`](supabase/schema.sql) 내용을 전부 붙여넣고 **Run**
 3. **Authentication → Sign In / Providers → Email** 에서 **Confirm email 끄기**
    (아이디로 가입하는 방식이라 이메일 인증을 쓰지 않습니다)
-4. **Project Settings → API** 에서 `Project URL`과 `anon public` 키를 복사해 [`js/config.js`](js/config.js)에 붙여넣기
+4. 대시보드 위쪽 **Connect** 버튼에서 `Project URL`을, **Settings → API Keys** 에서 **Publishable key**(`sb_publishable_…`)를 복사해 [`js/config.js`](js/config.js)에 붙여넣기
 
    ```js
    window.TRIP_CONFIG = {
      supabaseUrl: 'https://xxxxxxxx.supabase.co',
-     supabaseAnonKey: 'eyJhbGciOi...',
+     supabaseAnonKey: 'sb_publishable_...',
    };
    ```
 
-   > anon 키는 공개용이라 저장소에 올려도 됩니다. 데이터는 `schema.sql`의 접근 규칙(RLS)으로 보호돼서
-   > 내가 속한 여행만 보고 고칠 수 있어요. **`service_role` 키는 절대 넣지 마세요.**
+   > Publishable 키는 공개용이라 저장소에 올려도 됩니다. 데이터는 `schema.sql`의 접근 규칙(RLS)으로 보호돼서
+   > 내가 속한 여행만 보고 고칠 수 있어요. **Secret key(`sb_secret_…`)·`service_role` 키는 절대 넣지 마세요.**
 
 5. 커밋·푸시하면 끝. 사이트 오른쪽 위 **로그인 → 회원가입**
 

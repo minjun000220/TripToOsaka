@@ -6,7 +6,7 @@
 
   const cfg = global.TRIP_CONFIG || {};
   const configured = !!(cfg.supabaseUrl && cfg.supabaseAnonKey);
-  const SDK_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js';
+  const SDK_URL = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js';
   const BUCKET = 'trip-files';
   // 아이디로 로그인하기 위해 내부적으로 쓰는 이메일 주소 (실제로 메일이 가지 않음)
   const idToEmail = (id) => `${id.toLowerCase()}@users.triptoosaka.app`;
