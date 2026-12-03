@@ -98,6 +98,12 @@
       return profile;
     },
 
+    async changePassword(pw) {
+      if (!pw || pw.length < 6) throw new Error('비밀번호는 6자 이상이어야 해요');
+      const res = await client.auth.updateUser({ password: pw });
+      if (res.error) throw new Error(friendlyAuthError(res.error));
+    },
+
     async signOut() { await client.auth.signOut(); user = null; profile = null; },
 
     // ---------- 친구 ----------

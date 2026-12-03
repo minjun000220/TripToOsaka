@@ -1591,6 +1591,14 @@
         <button class="primary" type="submit">요청</button>
       </form>
       <div id="friend-lists"><p class="hint">불러오는 중…</p></div>
+      <details class="pw-change">
+        <summary>🔒 비밀번호 변경</summary>
+        <form class="inline-form" id="pw-form">
+          <input name="newpw" type="password" autocomplete="new-password" minlength="6" placeholder="새 비밀번호 (6자 이상)" />
+          <button class="secondary" type="submit">변경</button>
+        </form>
+        <p class="form-warn hidden" id="newpw-warn">⚠️ 비밀번호에 한글이 들어가 있어요. 한/영 키를 확인하세요.</p>
+      </details>
       <div class="dialog-actions"><span class="spacer"></span><button class="secondary" data-close>닫기</button></div>`;
     await renderFriendLists();
   }
@@ -1650,12 +1658,21 @@
       w.classList.toggle('hidden', !msg);
     }
     if (t.name === 'pw') $('#pw-warn').classList.toggle('hidden', !/[ㄱ-ㅎㅏ-ㅣ가-힣]/.test(t.value));
+    if (t.name === 'newpw') $('#newpw-warn').classList.toggle('hidden', !/[ㄱ-ㅎㅏ-ㅣ가-힣]/.test(t.value));
   });
 
   $('#account-body').addEventListener('submit', async (e) => {
     e.preventDefault();
     const f = e.target;
     const formId = f.getAttribute('id');
+    if (formId === 'pw-form') {
+      try {
+        await Cloud.changePassword(f.newpw.value);
+        f.newpw.value = '';
+        toast('비밀번호를 바꿨어요. 다음 로그인부터 새 비밀번호를 쓰세요');
+      } catch (err) { toast(err.message); }
+      return;
+    }
     if (formId === 'friend-form') {
       try {
         const r = await Cloud.requestFriend(f.fid.value);
