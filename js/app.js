@@ -194,6 +194,8 @@
   const KO_LABEL = ['coalesce', ['get', 'name:ko'], ['get', 'name']];
   const KR_FONT = "'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic', sans-serif";
 
+  const labelLayers = []; // 이름 라벨을 쓰는 지도 레이어 {id, source, sourceLayer}
+
   function koreanizeStyle(style) {
     style.layers.forEach((layer) => {
       const tf = layer.layout && layer.layout['text-field'];
@@ -202,8 +204,109 @@
       // 도로 번호(ref), 건물 번호(housenumber) 라벨은 그대로 둠
       if (!/name/.test(str)) return;
       layer.layout['text-field'] = KO_LABEL;
+      labelLayers.push({ id: layer.id, source: layer.source, sourceLayer: layer['source-layer'] });
     });
     return style;
+  }
+
+  // ---------- 지도 라벨 자동 한국어 변환 ----------
+  // 화면에 보이는 지명(도로·역·가게 등)을 모아 js/ko-labels.js로 변환하고,
+  // 결과를 라벨 표현식(match)에 넣어 지도에 반영. 변환 결과는 브라우저에 캐시.
+  const LABEL_DICT_KEY = 'tripToOsaka.koNames.v1';
+  const LABEL_MODES = {
+    ko: '가 한국어',
+    both: '가/あ 같이',
+    ja: 'あ 원문',
+  };
+
+  function setupKoreanLabels(gl) {
+    if (!window.KoLabels || !labelLayers.length) return;
+    let dict;
+    try { dict = new Map(Object.entries(JSON.parse(localStorage.getItem(LABEL_DICT_KEY) || '{}'))); }
+    catch { dict = new Map(); }
+    const seen = new Set();
+    const sources = [...new Map(labelLayers.map((l) => [`${l.source}|${l.sourceLayer}`, l])).values()];
+    let mode = state.settings.labelMode || 'ko';
+    let loadingToastShown = false;
+
+    const btn = $('#btn-label-mode');
+    btn.classList.remove('hidden');
+    const updateBtn = () => { btn.textContent = `지명: ${LABEL_MODES[mode]}`; };
+    updateBtn();
+    btn.addEventListener('click', () => {
+      const keys = Object.keys(LABEL_MODES);
+      mode = keys[(keys.indexOf(mode) + 1) % keys.length];
+      state.settings.labelMode = mode;
+      save(); updateBtn(); apply();
+    });
+
+    function textExpr() {
+      if (mode === 'ja') return ['get', 'name'];
+      const pairs = [];
+      for (const n of seen) {
+        const ko = dict.get(n);
+        if (ko && ko !== n) pairs.push(n, mode === 'both' ? `${ko}\n${n}` : ko);
+      }
+      const byDict = pairs.length ? ['match', ['get', 'name'], ...pairs, ['get', 'name']] : ['get', 'name'];
+      return mode === 'both' ? byDict : ['coalesce', ['get', 'name:ko'], byDict];
+    }
+
+    function apply() {
+      const expr = textExpr();
+      labelLayers.forEach(({ id }) => { if (gl.getLayer(id)) gl.setLayoutProperty(id, 'text-field', expr); });
+    }
+
+    let saveTimer;
+    const persist = () => {
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => {
+        const entries = [...dict.entries()].slice(-30000);
+        try { localStorage.setItem(LABEL_DICT_KEY, JSON.stringify(Object.fromEntries(entries))); } catch { /* 용량 초과 시 무시 */ }
+      }, 1000);
+    };
+
+    let busy = false, again = false;
+    async function collect() {
+      if (busy) { again = true; return; }
+      busy = true;
+      try {
+        let changed = false;
+        const todo = [];
+        for (const { source, sourceLayer } of sources) {
+          for (const f of gl.querySourceFeatures(source, sourceLayer ? { sourceLayer } : undefined)) {
+            const props = f.properties || {};
+            const n = props.name;
+            if (!n || seen.has(n) || !KoLabels.isJapanese(n)) continue;
+            seen.add(n);
+            if (dict.has(n)) changed = true;
+            else todo.push([n, props]);
+          }
+        }
+        if (todo.length) {
+          if (!KoLabels.ready && todo.some(([n]) => KoLabels.needsTokenizer(n))) {
+            if (!loadingToastShown) { toast('지명 번역 사전을 불러오는 중… (처음 한 번만)'); loadingToastShown = true; }
+            try { await KoLabels.ensureTokenizer(); } catch (e) { console.warn('번역 사전 로드 실패', e); }
+          }
+          for (const [n, props] of todo) {
+            const ko = KoLabels.translate(n, props);
+            if (ko) { dict.set(n, ko); changed = true; }
+            else seen.delete(n); // 사전이 없어 실패 → 다음에 다시 시도
+          }
+          persist();
+        }
+        if (changed && mode !== 'ja') apply();
+      } finally {
+        busy = false;
+        if (again) { again = false; setTimeout(collect, 50); }
+      }
+    }
+
+    // 타일이 들어오거나 지도를 움직일 때마다(디바운스) 새 지명 수집
+    let collectTimer;
+    const schedule = () => { clearTimeout(collectTimer); collectTimer = setTimeout(collect, 300); };
+    gl.on('sourcedata', (e) => { if (e.sourceDataType !== 'metadata') schedule(); });
+    gl.on('moveend', schedule);
+    gl.on('idle', schedule);
   }
 
   async function setupBaseMap() {
@@ -218,7 +321,8 @@
       const res = await fetch('https://tiles.openfreemap.org/styles/liberty');
       if (!res.ok) throw new Error('style ' + res.status);
       const style = koreanizeStyle(await res.json());
-      L.maplibreGL({ style, localIdeographFontFamily: KR_FONT }).addTo(map);
+      const glLayer = L.maplibreGL({ style, localIdeographFontFamily: KR_FONT }).addTo(map);
+      setupKoreanLabels(glLayer.getMaplibreMap());
       map.attributionControl.addAttribution('<a href="https://openfreemap.org" target="_blank">OpenFreeMap</a> &copy; <a href="https://www.openstreetmap.org/copyright" target="_blank">OpenStreetMap</a>');
     } catch (e) {
       console.warn('벡터 지도 로드 실패, 기본 지도로 대체', e);
@@ -236,7 +340,7 @@
   // 지도 우측 상단 도구
   const tools = document.createElement('div');
   tools.className = 'map-tools';
-  tools.innerHTML = `<button id="btn-fit">전체 보기</button><button id="btn-clear-parking" class="hidden">주차장 표시 지우기</button>`;
+  tools.innerHTML = `<button id="btn-label-mode" class="hidden" title="지도 지명 표시 언어">지명: 가 한국어</button><button id="btn-fit">전체 보기</button><button id="btn-clear-parking" class="hidden">주차장 표시 지우기</button>`;
   $('#map').appendChild(tools);
   L.DomEvent.disableClickPropagation(tools);
 
