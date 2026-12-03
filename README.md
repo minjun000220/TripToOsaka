@@ -38,6 +38,14 @@
 - 사이트 오른쪽 위 `⋯` → **앱으로 설치하기**에도 방법이 나와요.
 - 한 번 열어 둔 화면은 인터넷이 약해도 열려요 (`sw.js`). 지도·번역·공유는 인터넷이 필요해요.
 
+## 안드로이드 앱 (APK)
+
+- 다운로드: https://github.com/minjun000220/TripToOsaka/releases/tag/android-latest → `TripToOsaka.apk`
+- `app/` 폴더의 Capacitor 프로젝트를 GitHub Actions(`.github/workflows/android.yml`)가 빌드해 위 페이지에 올립니다.
+- 앱은 GitHub Pages 사이트를 불러오므로 **사이트를 고치면 앱도 바로 바뀝니다** (APK 재설치 불필요).
+- 앱에서는 음성 인식·읽기를 휴대폰 자체 기능으로 처리합니다 (`@capacitor-community/speech-recognition`, `text-to-speech`).
+- APK는 빌드마다 서명 키가 달라서, 새 APK로 바꿀 때는 기존 앱을 지우고 설치해야 합니다.
+
 ## 실행
 
 빌드가 필요 없는 정적 사이트입니다.
