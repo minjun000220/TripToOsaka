@@ -519,14 +519,14 @@ dialog.viewer[open] { display: flex; flex-direction: column; }
   flex-direction: column; gap: 3px; padding: 14px 8px; border-radius: 18px; color: #fff; position: relative;
 }
 .mic.ko { background: linear-gradient(140deg, #ff7b5c, #ff4762); box-shadow: 0 6px 16px rgba(255, 80, 90, .3); }
-.mic.ja { background: linear-gradient(140deg, #4b8bff, #2f5fe8); box-shadow: 0 6px 16px rgba(47, 95, 232, .3); }
+.mic.ja, .mic.partner { background: linear-gradient(140deg, #4b8bff, #2f5fe8); box-shadow: 0 6px 16px rgba(47, 95, 232, .3); }
 .mic.ko:hover { background: linear-gradient(140deg, #ff6e4f, #f23d58); }
-.mic.ja:hover { background: linear-gradient(140deg, #3f80f8, #2853d8); }
+.mic.ja:hover, .mic.partner:hover { background: linear-gradient(140deg, #3f80f8, #2853d8); }
 .mic .mic-ic { width: 44px; height: 44px; border-radius: 50%; background: rgba(255, 255, 255, .22); display: grid; place-items: center; font-size: 22px; margin-bottom: 4px; }
 .mic b { font-size: 15px; }
 .mic small { font-size: 12px; opacity: .85; font-weight: 500; }
 .mic.listening .mic-ic { background: #fff; color: #e5352b; animation: ring 1.2s infinite; }
-.mic.ja.listening .mic-ic { color: #2f5fe8; }
+.mic.ja.listening .mic-ic, .mic.partner.listening .mic-ic { color: #2f5fe8; }
 @keyframes ring { 0% { box-shadow: 0 0 0 0 rgba(255, 255, 255, .7); } 100% { box-shadow: 0 0 0 16px rgba(255, 255, 255, 0); } }
 .talk-foot { display: flex; align-items: center; justify-content: space-between; padding: 0 2px; }
 .check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--text-2); cursor: pointer; }
@@ -587,3 +587,13 @@ label.btn-link.secondary { background: var(--surface-3); color: var(--text-2); }
 .search-results li.gmaps-row span { display: block; font-size: 11.5px; margin-top: 2px; color: var(--text-2); }
 .spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--line); border-top-color: var(--primary); animation: spin .7s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+
+/* 상대 언어 선택 */
+.partner-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: -2px 0 12px; font-size: 13px; color: var(--text-2); font-weight: 600; }
+.partner-pick { display: flex; gap: 4px; background: var(--surface-3); padding: 3px; border-radius: 11px; }
+.partner-pick button { background: transparent; color: var(--muted); padding: 6px 12px; font-size: 13px; border-radius: 9px; }
+.partner-pick button:hover { background: rgba(255, 255, 255, .6); color: var(--text-2); }
+.partner-pick button.active { background: #fff; color: var(--text); box-shadow: 0 1px 3px rgba(16, 24, 40, .1); }
+.mic.partner.en { background: linear-gradient(140deg, #22b8a0, #0f8f86); box-shadow: 0 6px 16px rgba(15, 143, 134, .3); }
+.mic.partner.en:hover { background: linear-gradient(140deg, #1eab94, #0c8078); }
+.mic.partner.en.listening .mic-ic { color: #0f8f86; }

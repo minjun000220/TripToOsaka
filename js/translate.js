@@ -1,7 +1,7 @@
 /* 번역 · 통역
- *  - 대화 통역: 내가 한국어로 말하면 일본어로 번역해 읽어주고, 상대가 일본어로 말하면 한국어로 보여주고 읽어줌
+ *  - 대화 통역: 내가 한국어로 말하면 상대 언어(일본어·영어)로 번역해 읽어주고, 상대가 말하면 한국어로 보여주고 읽어줌
  *    (음성 인식 · 음성 합성은 브라우저 내장 Web Speech API)
- *  - 사진 번역: 사진 속 일본어를 글자 인식(Tesseract.js, 브라우저에서 처리)한 뒤 한국어로 번역
+ *  - 사진 번역: 사진 속 일본어·영어를 글자 인식(Tesseract.js, 브라우저에서 처리)한 뒤 한국어로 번역
  *  - 번역 엔진: 브라우저 내장 번역기(Chrome Translator API)가 있으면 그걸, 없으면 MyMemory 무료 번역 API
  */
 (function (global) {
@@ -10,8 +10,14 @@
   const $ = (s, r = document) => r.querySelector(s);
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const icon = (n) => (global.ic ? global.ic(n) : '');
-  const LANG = { ko: { code: 'ko-KR', name: '한국어', flag: '🇰🇷' }, ja: { code: 'ja-JP', name: '日本語', flag: '🇯🇵' } };
-  const other = (l) => (l === 'ko' ? 'ja' : 'ko');
+  const LANG = {
+    ko: { code: 'ko-KR', name: '한국어', label: '한국어', flag: '🇰🇷', type: '한국어로 입력해도 돼요' },
+    ja: { code: 'ja-JP', name: '日本語', label: '일본어', flag: '🇯🇵', speaks: '相手が話す', listening: '聞いています… どうぞ話してください',
+      type: '日本語で入力', replay: 'もう一度 再生', ocr: 'jpn', rate: 0.92 },
+    en: { code: 'en-US', name: 'English', label: '영어', flag: '🇺🇸', speaks: 'They speak', listening: 'Listening… go ahead and speak',
+      type: 'Type in English', replay: 'Play again', ocr: 'eng', rate: 0.95 },
+  };
+  const PARTNERS = ['ja', 'en'];
 
   // ============ 번역 엔진 ============
   // 이미 기기에 받아져 있는 경우에만 사용 (받는 중이면 그동안은 온라인 번역)
@@ -74,13 +80,13 @@
   const synth = Native ? null : global.speechSynthesis;
   function voiceFor(lang) {
     const vs = synth ? synth.getVoices() : [];
-    return vs.find((v) => v.lang === LANG[lang].code && /Google|Kyoko|Yuna|Siri|Natural/i.test(v.name))
+    return vs.find((v) => v.lang === LANG[lang].code && /Google|Kyoko|Yuna|Samantha|Siri|Natural/i.test(v.name))
       || vs.find((v) => v.lang.replace('_', '-').startsWith(lang));
   }
   function speak(text, lang) {
     if (Native) {
       if (!text) return;
-      Native.TTS.stop().catch(() => {}).then(() => Native.TTS.speak({ text, lang: LANG[lang].code, rate: lang === 'ja' ? 0.95 : 1.0 }))
+      Native.TTS.stop().catch(() => {}).then(() => Native.TTS.speak({ text, lang: LANG[lang].code, rate: LANG[lang].rate ? LANG[lang].rate + 0.03 : 1.0 }))
         .catch((e) => console.warn('읽기 실패', e));
       return;
     }
@@ -89,7 +95,7 @@
     const u = new SpeechSynthesisUtterance(text);
     u.lang = LANG[lang].code;
     const v = voiceFor(lang); if (v) u.voice = v;
-    u.rate = lang === 'ja' ? 0.92 : 1;
+    u.rate = LANG[lang].rate || 1;
     synth.speak(u);
   }
   // iOS는 사용자 동작 안에서 한 번 말해야 이후 자동 읽기가 됨
@@ -102,7 +108,7 @@
 
   // ============ 글자 인식 (OCR) ============
   const TESS_URL = 'https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js';
-  let workerP = null;
+  const workers = new Map(); // 언어별 글자 인식기
   let onOcrProgress = null;
   function loadScript(src) {
     return new Promise((resolve, reject) => {
@@ -111,16 +117,17 @@
       document.head.appendChild(s);
     });
   }
-  function getWorker() {
-    if (!workerP) {
-      workerP = (async () => {
+  function getWorker(lang) {
+    const code = LANG[lang].ocr;
+    if (!workers.has(code)) {
+      workers.set(code, (async () => {
         if (!global.Tesseract) await loadScript(TESS_URL);
-        return global.Tesseract.createWorker('jpn', 1, {
+        return global.Tesseract.createWorker(code, 1, {
           logger: (m) => onOcrProgress && onOcrProgress(m),
         });
-      })().catch((e) => { workerP = null; throw e; });
+      })().catch((e) => { workers.delete(code); throw e; }));
     }
-    return workerP;
+    return workers.get(code);
   }
   // 큰 사진은 줄여서 처리 (속도)
   function loadImage(file) {
@@ -141,11 +148,11 @@
   }
   const CJK = '[\\u3000-\\u30ff\\u3400-\\u9fff\\uff00-\\uffef]';
   const tidy = (t) => t.replace(new RegExp(`(?<=${CJK})\\s+(?=${CJK})`, 'g'), '').replace(/\s+/g, ' ').trim();
-  async function recognize(canvas) {
-    const worker = await getWorker();
+  async function recognize(canvas, lang = 'ja') {
+    const worker = await getWorker(lang);
     const { data } = await worker.recognize(canvas);
     const lines = (data.lines || []).map((l) => ({ text: tidy(l.text), conf: l.confidence, bbox: l.bbox }))
-      .filter((l) => l.text && l.conf > 35 && /[぀-ヿ㐀-鿿A-Za-z0-9]/.test(l.text));
+      .filter((l) => l.text && l.conf > (lang === 'en' ? 50 : 35) && (lang === 'en' ? /[A-Za-z]{2,}/ : /[぀-ヿ㐀-鿿A-Za-z0-9]/).test(l.text));
     return lines;
   }
 
@@ -160,6 +167,12 @@
           <button class="active" data-mode="talk">${icon('mic')}대화 통역</button>
           <button data-mode="photo">${icon('camera')}사진 번역</button>
         </div>
+        <div class="partner-row">
+          <span>상대 언어</span>
+          <div class="partner-pick" role="radiogroup">
+            ${PARTNERS.map((l) => `<button data-partner="${l}" role="radio">${LANG[l].flag} ${LANG[l].label}</button>`).join('')}
+          </div>
+        </div>
 
         <div id="talk-pane" class="talk-pane">
           <div id="talk-log" class="talk-log"></div>
@@ -172,8 +185,8 @@
             <button class="mic ko" data-lang="ko">
               <span class="mic-ic">${icon('mic')}</span><b>🇰🇷 한국어</b><small>내가 말하기</small>
             </button>
-            <button class="mic ja" data-lang="ja">
-              <span class="mic-ic">${icon('mic')}</span><b>🇯🇵 日本語</b><small>相手が話す</small>
+            <button class="mic partner" data-lang="ja">
+              <span class="mic-ic">${icon('mic')}</span><b></b><small></small>
             </button>
           </div>
           <div class="talk-foot">
@@ -188,7 +201,7 @@
             <label class="btn-link primary big">${icon('camera')} 사진 찍기<input type="file" accept="image/*" capture="environment" hidden /></label>
             <label class="btn-link secondary big">${icon('image')} 앨범에서 고르기<input type="file" accept="image/*" hidden /></label>
           </div>
-          <p class="hint">메뉴판·안내문·표지판의 일본어를 찾아 한국어로 바꿔줘요. 글자가 화면에 크고 반듯하게 나오게 찍으면 잘 읽혀요.</p>
+          <p class="hint" id="photo-hint"></p>
           <div id="photo-result"></div>
         </div>`;
 
@@ -208,11 +221,38 @@
       root.querySelectorAll('.mic').forEach((b) => b.addEventListener('click', () => this.toggleListen(b.dataset.lang)));
 
       let typeLang = 'ko';
-      $('#talk-type-lang').addEventListener('click', () => {
-        typeLang = other(typeLang);
+      const showTypeLang = () => {
         $('#talk-type-lang').textContent = LANG[typeLang].flag;
-        $('#talk-type [name=q]').placeholder = typeLang === 'ko' ? '한국어로 입력해도 돼요' : '日本語で入力';
+        $('#talk-type [name=q]').placeholder = LANG[typeLang].type;
+      };
+      $('#talk-type-lang').addEventListener('click', () => {
+        typeLang = typeLang === 'ko' ? this.partner : 'ko';
+        showTypeLang();
       });
+      // 상대 언어 (일본어 / 영어)
+      this.setPartner = (l) => {
+        this.partner = PARTNERS.includes(l) ? l : 'ja';
+        localStorage.setItem('tripToOsaka.partnerLang', this.partner);
+        const L = LANG[this.partner];
+        root.querySelectorAll('[data-partner]').forEach((b) => {
+          b.classList.toggle('active', b.dataset.partner === this.partner);
+          b.setAttribute('aria-checked', b.dataset.partner === this.partner);
+        });
+        const btn = $('.mic.partner');
+        btn.dataset.lang = this.partner;
+        btn.classList.toggle('en', this.partner === 'en');
+        btn.querySelector('b').textContent = `${L.flag} ${L.name}`;
+        btn.querySelector('small').textContent = L.speaks;
+        if (typeLang !== 'ko') typeLang = this.partner;
+        showTypeLang();
+        $('#photo-hint').textContent = `메뉴판·안내문·표지판의 ${L.label}를 찾아 한국어로 바꿔줘요. 글자가 화면에 크고 반듯하게 나오게 찍으면 잘 읽혀요.`;
+        this.renderLog();
+      };
+      root.querySelectorAll('[data-partner]').forEach((b) => b.addEventListener('click', () => {
+        if (this.rec) this.rec.stop();
+        this.setPartner(b.dataset.partner);
+      }));
+      this.setPartner(localStorage.getItem('tripToOsaka.partnerLang') || 'ja');
       $('#talk-type').addEventListener('submit', (e) => {
         e.preventDefault();
         unlockSpeech();
@@ -248,7 +288,7 @@
         box.innerHTML = `<div class="talk-empty">
           <div class="empty-emoji">💬</div>
           <b>아래 버튼을 누르고 말해보세요</b>
-          <span>한국어로 말하면 일본어로 읽어주고,<br>상대가 일본어로 말하면 한국어로 바꿔줘요.</span></div>`;
+          <span>한국어로 말하면 ${LANG[this.partner || 'ja'].label}로 읽어주고,<br>상대가 ${LANG[this.partner || 'ja'].label}로 말하면 한국어로 바꿔줘요.</span></div>`;
         return;
       }
       box.innerHTML = this.log.map((m, i) => `
@@ -257,7 +297,7 @@
           <div class="b-out" lang="${m.to}">${m.out ? esc(m.out) : m.error ? `<span class="b-err">${esc(m.error)}</span>` : '<span class="dots">번역 중</span>'}</div>
           ${m.out ? `<div class="b-actions">
             <button class="icon" data-talk="speak" data-i="${i}" title="번역 듣기">${icon('volume')}</button>
-            ${m.to === 'ja' ? `<button class="ghost small" data-talk="big" data-i="${i}">${icon('expand')} 크게 보여주기</button>` : ''}
+            ${m.to !== 'ko' ? `<button class="ghost small" data-talk="big" data-i="${i}">${icon('expand')} 크게 보여주기</button>` : ''}
           </div>` : ''}
         </div>`).join('');
       box.scrollTop = box.scrollHeight;
@@ -265,7 +305,7 @@
     },
 
     async addUtterance(text, from) {
-      const item = { text, from, to: other(from), out: '', at: Date.now() };
+      const item = { text, from, to: from === 'ko' ? this.partner : 'ko', out: '', at: Date.now() };
       this.log.push(item); this.renderLog();
       try {
         item.out = await translate(text, item.from, item.to);
@@ -280,7 +320,7 @@
     nativeBusy: null,
     async nativeListen(lang) {
       const status = $('#talk-support');
-      const btn = $(`.mic.${lang}`);
+      const btn = $(lang === 'ko' ? '.mic.ko' : '.mic.partner');
       if (this.nativeBusy) {
         const same = this.nativeBusy === lang;
         await Native.SR.stop().catch(() => {});
@@ -296,7 +336,7 @@
         }
         this.nativeBusy = lang;
         document.querySelectorAll('.mic').forEach((b) => b.classList.toggle('listening', b === btn));
-        status.textContent = lang === 'ko' ? '듣고 있어요… 말을 마치면 자동으로 번역해요' : '聞いています… どうぞ話してください';
+        status.textContent = lang === 'ko' ? '듣고 있어요… 말을 마치면 자동으로 번역해요' : LANG[lang].listening;
         const r = await Native.SR.start({ language: LANG[lang].code, maxResults: 1, popup: false, partialResults: false });
         const t = (r && r.matches && r.matches[0] || '').trim();
         status.textContent = '';
@@ -324,12 +364,12 @@
       rec.interimResults = true;
       rec.continuous = false;
       rec.maxAlternatives = 1;
-      const btn = $(`.mic.${lang}`);
+      const btn = $(lang === 'ko' ? '.mic.ko' : '.mic.partner');
       const status = $('#talk-support');
       let finalText = '';
       rec.onstart = () => {
         btn.classList.add('listening');
-        status.textContent = lang === 'ko' ? '듣고 있어요… 말을 마치면 자동으로 번역해요' : '聞いています… どうぞ話してください';
+        status.textContent = lang === 'ko' ? '듣고 있어요… 말을 마치면 자동으로 번역해요' : LANG[lang].listening;
       };
       rec.onresult = (e) => {
         let interim = '';
@@ -352,7 +392,7 @@
         if (this.rec === rec) this.rec = null;
         const t = finalText.trim();
         if (t) { status.textContent = ''; this.addUtterance(t, lang); }
-        else if (/듣고|聞いて/.test(status.textContent)) status.textContent = '';
+        else if (/듣고|聞いて|Listening/.test(status.textContent)) status.textContent = '';
       };
       this.rec = rec;
       try { rec.start(); } catch (e) { status.textContent = '음성 인식을 시작하지 못했어요: ' + e.message; this.rec = null; }
@@ -365,14 +405,15 @@
         d.id = 'big-dialog'; d.className = 'big-dialog';
         document.body.appendChild(d);
         d.addEventListener('click', (e) => { if (e.target.closest('[data-big-close]') || e.target === d) d.close(); });
-        d.addEventListener('click', (e) => { if (e.target.closest('[data-big-speak]')) speak(d.dataset.text, 'ja'); });
+        d.addEventListener('click', (e) => { if (e.target.closest('[data-big-speak]')) speak(d.dataset.text, d.dataset.lang); });
       }
       d.dataset.text = item.out;
+      d.dataset.lang = item.to;
       d.innerHTML = `<div class="big-inner">
-        <div class="big-text" lang="ja">${esc(item.out)}</div>
+        <div class="big-text" lang="${item.to}">${esc(item.out)}</div>
         <div class="big-sub">${esc(item.text)}</div>
         <div class="big-actions">
-          <button class="secondary" data-big-speak>${icon('volume')} もう一度 再生</button>
+          <button class="secondary" data-big-speak>${icon('volume')} ${LANG[item.to].replay || '다시 듣기'}</button>
           <button class="primary" data-big-close>닫기</button>
         </div></div>`;
       d.showModal();
@@ -381,6 +422,8 @@
     // ---------- 사진 번역 ----------
     async translatePhoto(file) {
       const box = $('#photo-result');
+      const lang = this.partner;
+      const L = LANG[lang];
       box.innerHTML = `<div class="photo-progress"><div class="bar"><span style="width:5%"></span></div><p>사진을 준비하는 중…</p></div>`;
       const setProg = (pct, msg) => {
         const bar = box.querySelector('.bar span'); if (bar) bar.style.width = Math.max(5, Math.round(pct)) + '%';
@@ -388,21 +431,21 @@
       };
       onOcrProgress = (m) => {
         if (m.status === 'recognizing text') setProg(40 + m.progress * 50, '글자를 읽는 중…');
-        else if (/loading|initializ/i.test(m.status)) setProg(5 + (m.progress || 0) * 35, '일본어 글자 인식 준비 중… (처음 한 번만 몇 MB를 받아요)');
+        else if (/loading|initializ/i.test(m.status)) setProg(5 + (m.progress || 0) * 35, `${L.label} 글자 인식 준비 중… (처음 한 번만 몇 MB를 받아요)`);
       };
       try {
         const canvas = await loadImage(file);
-        const lines = await recognize(canvas);
+        const lines = await recognize(canvas, lang);
         if (!lines.length) {
-          box.innerHTML = `<div class="notice">사진에서 일본어 글자를 찾지 못했어요. 글자가 크고 선명하게 나오도록 가까이에서 다시 찍어보세요.</div>`;
+          box.innerHTML = `<div class="notice">사진에서 ${L.label} 글자를 찾지 못했어요. 위의 상대 언어가 맞는지 확인하고, 글자가 크고 선명하게 나오도록 가까이에서 다시 찍어보세요.</div>`;
           return;
         }
         setProg(92, '번역하는 중…');
         let outs;
         try {
-          const joined = await translate(lines.map((l) => l.text).join('\n'), 'ja', 'ko');
+          const joined = await translate(lines.map((l) => l.text).join('\n'), lang, 'ko');
           outs = joined.split('\n');
-          if (outs.length !== lines.length) outs = await Promise.all(lines.map((l) => translate(l.text, 'ja', 'ko')));
+          if (outs.length !== lines.length) outs = await Promise.all(lines.map((l) => translate(l.text, lang, 'ko')));
         } catch (e) {
           outs = lines.map(() => '');
           box.dataset.err = e.message;
@@ -421,15 +464,15 @@
         });
         box.innerHTML = `
           <img class="photo-img" src="${canvas.toDataURL('image/jpeg', 0.85)}" alt="번역한 사진" />
-          ${box.dataset.err ? `<div class="notice">${esc(box.dataset.err)}. 인식한 일본어만 보여드려요.</div>` : ''}
+          ${box.dataset.err ? `<div class="notice">${esc(box.dataset.err)}. 인식한 ${L.label}만 보여드려요.</div>` : ''}
           <ol class="ocr-lines">${lines.map((l, i) => `
             <li><span class="n">${i + 1}</span><div>
               <div class="ko">${esc(outs[i] || '')}</div>
-              <div class="ja" lang="ja">${esc(l.text)}</div></div>
-              <button class="icon" data-say="${i}" title="일본어로 듣기">${icon('volume')}</button></li>`).join('')}
+              <div class="ja" lang="${lang}">${esc(l.text)}</div></div>
+              <button class="icon" data-say="${i}" title="${L.label}로 듣기">${icon('volume')}</button></li>`).join('')}
           </ol>`;
         delete box.dataset.err;
-        box.querySelectorAll('[data-say]').forEach((b) => b.addEventListener('click', () => speak(lines[+b.dataset.say].text, 'ja')));
+        box.querySelectorAll('[data-say]').forEach((b) => b.addEventListener('click', () => speak(lines[+b.dataset.say].text, lang)));
       } catch (e) {
         console.error(e);
         box.innerHTML = `<div class="notice">${esc(e.message || '사진 번역에 실패했어요')}</div>`;
