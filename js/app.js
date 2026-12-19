@@ -358,9 +358,20 @@
   // 지도 우측 상단 도구
   const tools = document.createElement('div');
   tools.className = 'map-tools';
-  tools.innerHTML = `<button id="btn-label-mode" class="hidden" title="지도 지명 표시 언어">지명: 가 한국어</button><button id="btn-fit">${ic('expand')}전체 보기</button><button id="btn-clear-parking" class="hidden">주차장 표시 지우기</button>`;
+  tools.innerHTML = `<button id="btn-label-mode" class="hidden" title="지도 지명 표시 언어">지명: 가 한국어</button><button id="btn-fit">${ic('expand')}전체 보기</button><button id="btn-ai-near" title="지금 보고 있는 곳 주변의 유명한 맛집·카페·볼거리">✨ 주변 추천</button><button id="btn-clear-parking" class="hidden">주차장 표시 지우기</button>`;
   $('#map').appendChild(tools);
   L.DomEvent.disableClickPropagation(tools);
+  // 내 위치 버튼 (오른쪽 아래, 확대·축소 버튼 위)
+  const locateCtl = L.control({ position: 'bottomright' });
+  locateCtl.onAdd = () => {
+    const d = L.DomUtil.create('div', 'leaflet-bar locate-ctl');
+    d.innerHTML = '<a href="#" id="btn-locate" role="button" title="내 위치" aria-label="내 위치"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg></a>';
+    L.DomEvent.disableClickPropagation(d);
+    L.DomEvent.on(d.firstChild, 'click', (e) => { L.DomEvent.preventDefault(e); startLocate(); });
+    return d;
+  };
+  locateCtl.addTo(map);
+  L.control.scale({ position: 'bottomleft', imperial: false, maxWidth: 110 }).addTo(map);
 
   // ---------- 패널이 가리지 않는 지도 영역 ----------
   const panelEl = $('#panel');
@@ -447,12 +458,15 @@
       ${p.address ? `<div>${esc(p.address)}</div>` : ''}
       ${p.memo ? `<div style="color:#666">${esc(p.memo)}</div>` : ''}
       ${parking}
+      ${distFromMeHtml(p)}
       ${isMenuPlace(p) && p.menu?.length ? `<div style="margin-top:4px">🍽️ ${p.menu.slice(0, 4).map((m) => `${esc(m.name)} ${yen(m.price)}`).join(', ')}${p.menu.length > 4 ? ` 외 ${p.menu.length - 4}개` : ''}</div>` : ''}
       <div class="popup-actions">
         <button data-act="edit" data-id="${p.id}">수정</button>
         <button data-act="add-to-day" data-id="${p.id}" class="ghost">+ ${esc(currentDay().title || '일정')}에 추가</button>
         <button data-act="find-parking" data-id="${p.id}" class="ghost">🅿️ 근처 주차장</button>
         <a href="${gmapsPlaceUrl(p)}" target="_blank" rel="noopener"><button class="ghost" type="button">구글맵</button></a>
+        <button data-act="ai-info" data-id="${p.id}" class="ghost ai">✨ ${isMenuPlace(p) ? '메뉴·가격' : 'AI 정보'}</button>
+        <button data-act="ai-recommend" data-lat="${p.lat}" data-lng="${p.lng}" data-name="${esc(p.name)}" class="ghost ai">✨ 주변 추천</button>
       </div>`;
   }
 
@@ -589,44 +603,352 @@
     }
   }
 
-  // ---------- 장소 검색 (주소·가게 이름·구글맵 링크·좌표, js/geocode.js) ----------
+  // ---------- 장소 검색 (주소·가게 이름·구글맵 링크·좌표, js/geocode.js + GPT) ----------
   let searchSeq = 0;
+  const catOf = (c) => CATEGORIES[c] || CATEGORIES.etc;
+  function resultRowHtml(r, key) {
+    const c = catOf(r.cat);
+    const title = r.nameKo && r.nameKo !== r.name ? `${esc(r.nameKo)} <em>${esc(r.name)}</em>` : esc(r.nameKo || r.name);
+    return `<li data-r="${key}"><span class="r-ic" style="background:${c.color}1f">${c.emoji}</span>
+      <div class="r-main"><b>${title}</b><span>${esc(r.desc || r.address || '')}</span>${r.desc && r.address ? `<span class="r-addr">${esc(r.address)}</span>` : ''}</div>
+      <small class="src ${r.source === 'AI' ? 'ai' : ''}">${esc(r.source === 'AI' ? (r.approx ? 'GPT·대략' : 'GPT') : r.source)}</small></li>`;
+  }
+  // 검색 결과 하나를 지도에 표시 (저장·AI 정보 버튼)
+  function showResultOnMap(r) {
+    const name = r.nameKo || r.name;
+    peekForMap();
+    centerOn([r.lat, r.lng], 17);
+    tempLayer.clearLayers();
+    L.marker([r.lat, r.lng]).addTo(tempLayer).bindPopup(`
+      <div class="popup-title">${esc(name)}</div>${r.nameKo && r.nameKo !== r.name ? `<div style="color:#888;font-size:12px">${esc(r.name)}</div>` : ''}
+      ${r.desc ? `<div>${esc(r.desc)}</div>` : ''}<div style="color:#666">${esc(r.address || '')}</div>
+      ${r.approx ? '<div style="color:#c47f00;font-size:12px">GPT가 알려준 대략적인 위치예요. 저장 전에 지도에서 확인해주세요.</div>' : ''}
+      ${distFromMeHtml(r)}
+      <div class="popup-actions"><button data-act="new-at" data-lat="${r.lat}" data-lng="${r.lng}"
+        data-name="${esc(name)}" data-address="${esc(r.address || r.name)}" data-cat="${r.cat}">📍 장소로 저장</button>
+        <button class="ghost" data-act="ai-info" data-name="${esc(r.name)}" data-name-ko="${esc(r.nameKo || '')}" data-address="${esc(r.address || '')}" data-lat="${r.lat}" data-lng="${r.lng}" data-cat="${r.cat}">✨ AI 정보</button>
+        <button class="ghost" data-act="ai-recommend" data-lat="${r.lat}" data-lng="${r.lng}" data-name="${esc(name)}">✨ 주변 추천</button></div>`).openPopup();
+  }
+
   async function searchPlaces(query, { live = false } = {}) {
     const list = $('#search-results');
     const seq = ++searchSeq;
     if (!live || !list.children.length) list.innerHTML = '<li class="searching"><span class="spinner"></span>찾는 중…</li>';
-    const { results, message } = await Geo.search(query, { live });
-    if (seq !== searchSeq) return; // 더 최근 검색이 있으면 버림
-    const gmaps = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query + (/오사카|大阪|osaka/i.test(query) ? '' : ' 오사카'))}`;
-    const isLink = /https?:|goo\.gl|^-?\d+\.\d+\s*[, ]\s*-?\d+\.\d+$/.test(query);
-    const gmapsRow = isLink ? '' : `<li class="gmaps-row"><a href="${gmaps}" target="_blank" rel="noopener">구글맵에서 "${esc(query)}" 찾아보기 ↗</a>
-      <span>찾은 장소의 링크나 "공유" 문구를 복사해서 위 검색창에 붙여넣으면 저장할 수 있어요</span></li>`;
-    if (!results.length) {
-      if (live) { list.innerHTML = ''; return; }
-      list.innerHTML = `<li class="no-result"><b>${esc(message || '검색 결과가 없어요')}</b><span>· 가게 이름은 일본어로도 검색해 보세요 (예: 一蘭, たこ焼)<br>
-        · 일본어 주소(예: 大阪市中央区道頓堀1-6-14)를 붙여넣어도 돼요<br>· 지도를 길게/직접 눌러서 저장할 수도 있어요</span></li>${gmapsRow}`;
+    // GPT 검색 (검색 버튼을 눌렀을 때만, 로그인 필요)
+    const aiSt = live ? 'off' : AI.status();
+    const ai = { state: aiSt === 'ready' ? 'loading' : aiSt, results: [], error: '' };
+    let base = null; // { results, message }
+    const render = () => {
+      if (seq !== searchSeq || !base) return;
+      const { results, message } = base;
+      const gmaps = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(query + (/오사카|大阪|osaka/i.test(query) ? '' : ' 오사카'))}`;
+      const isLink = /https?:|goo\.gl|^-?\d+\.\d+\s*[, ]\s*-?\d+\.\d+$/.test(query);
+      const gmapsRow = isLink ? '' : `<li class="gmaps-row"><a href="${gmaps}" target="_blank" rel="noopener">구글맵에서 "${esc(query)}" 찾아보기 ↗</a>
+        <span>찾은 장소의 링크나 "공유" 문구를 복사해서 위 검색창에 붙여넣으면 저장할 수 있어요</span></li>`;
+      let aiHtml = '';
+      if (!live && !isLink) {
+        if (ai.state === 'loading') aiHtml = '<li class="ai-row searching"><span class="spinner"></span>✨ GPT가 가게·장소를 찾는 중… (10~20초)</li>';
+        else if (ai.state === 'done' && ai.results.length) aiHtml = `<li class="ai-head">✨ GPT 검색 결과</li>${ai.results.map((r, i) => resultRowHtml(r, 'a' + i)).join('')}`;
+        else if (ai.state === 'done') aiHtml = '<li class="ai-row">✨ GPT도 맞는 장소를 찾지 못했어요</li>';
+        else if (ai.state === 'error') aiHtml = `<li class="ai-row">✨ GPT 검색 실패: ${esc(ai.error)}</li>`;
+        else if (ai.state === 'login') aiHtml = '<li class="ai-row" data-act="open-account">✨ <u>로그인</u>하면 검색이 안 되는 가게도 GPT가 찾아줘요</li>';
+      }
+      if (!results.length && !aiHtml) {
+        if (live) { list.innerHTML = ''; return; }
+        list.innerHTML = `<li class="no-result"><b>${esc(message || '검색 결과가 없어요')}</b><span>· 가게 이름은 일본어로도 검색해 보세요 (예: 一蘭, たこ焼)<br>
+          · 일본어 주소(예: 大阪市中央区道頓堀1-6-14)를 붙여넣어도 돼요<br>· 지도를 길게/직접 눌러서 저장할 수도 있어요</span></li>${gmapsRow}`;
+        return;
+      }
+      // GPT 결과가 있으면 위로, 없으면 아래로
+      const baseHtml = results.length ? results.map((r, i) => resultRowHtml(r, 'b' + i)).join('')
+        : (live ? '' : `<li class="no-result small"><b>${esc(message || '지도 검색 결과가 없어요')}</b></li>`);
+      const aiFirst = ai.state === 'done' && ai.results.length && (!results.length || results[0].sim < 70);
+      list.innerHTML = (aiFirst ? aiHtml + baseHtml : baseHtml + aiHtml) + (live ? '' : gmapsRow) + '<li class="close-results" data-close-results>검색 결과 닫기</li>';
+      list.querySelectorAll('li[data-r]').forEach((li) => li.addEventListener('click', () => {
+        const k = li.dataset.r;
+        const r = k[0] === 'a' ? ai.results[+k.slice(1)] : results[+k.slice(1)];
+        if (r) showResultOnMap(r);
+      }));
+      list.querySelector('[data-close-results]').addEventListener('click', () => { list.innerHTML = ''; searchSeq++; });
+    };
+    if (ai.state === 'loading') {
+      AI.call('places', { query, near: mePos() || mapCenter() })
+        .then((r) => resolveAiPlaces(r.results || []))
+        .then((rs) => { ai.state = 'done'; ai.results = rs; })
+        .catch((e) => { ai.state = e.login ? 'login' : 'error'; ai.error = e.message; })
+        .finally(render);
+    }
+    base = await Geo.search(query, { live });
+    render();
+  }
+
+  // GPT 가 알려준 장소의 좌표를 실제 주소 검색으로 바로잡는다
+  async function resolveAiPlaces(items) {
+    const out = await Promise.all(items.map(async (r) => {
+      const gpt = r.lat != null && r.lng != null ? { lat: r.lat, lng: r.lng } : null;
+      let pos = null;
+      if (r.address) {
+        const a = await Geo.geocodeAddress(r.address).catch(() => null);
+        if (a && (!gpt || haversineKm(a, gpt) < 3)) pos = a;
+      }
+      if (!pos && r.name) {
+        const { results } = await Geo.search(r.name, { live: true }).catch(() => ({ results: [] }));
+        const hit = results.find((x) => x.sim >= 60 && (!gpt || haversineKm(x, gpt) < 3));
+        if (hit) pos = { lat: hit.lat, lng: hit.lng };
+      }
+      const approx = !pos;
+      pos = pos || gpt;
+      if (!pos) return null;
+      return { ...r, lat: pos.lat, lng: pos.lng, approx, source: 'AI', cat: r.cat || 'etc', sim: 100 };
+    }));
+    return out.filter(Boolean);
+  }
+
+  // ---------- 내 위치 (GPS) ----------
+  const me = { watch: null, pos: null, acc: 0, follow: false, marker: null, circle: null, first: true };
+  const mePos = () => (me.pos ? { lat: me.pos.lat, lng: me.pos.lng } : null);
+  const mapCenter = () => { const c = map.getCenter(); return { lat: c.lat, lng: c.lng }; };
+  function fmtDist(km) { return km < 1 ? `${Math.round(km * 1000)}m` : `${km.toFixed(km < 10 ? 1 : 0)}km`; }
+  function distFromMeHtml(p) {
+    if (!me.pos || !p || !isFinite(p.lat)) return '';
+    const km = haversineKm(me.pos, p);
+    return `<div class="popup-dist">📍 내 위치에서 ${fmtDist(km)}${km < 3 ? ` · 도보 약 ${Math.max(1, Math.round(km * 1300 / 75))}분` : ''}</div>`;
+  }
+  function locateBtnState() {
+    const b = $('#btn-locate');
+    if (!b) return;
+    b.classList.toggle('on', me.watch != null);
+    b.classList.toggle('follow', me.watch != null && me.follow);
+  }
+  function onPosition(p) {
+    const { latitude: lat, longitude: lng, accuracy } = p.coords;
+    me.pos = { lat, lng }; me.acc = accuracy || 0;
+    if (!me.marker) {
+      me.circle = L.circle([lat, lng], { radius: me.acc, color: '#2f7cf6', weight: 1, fillColor: '#2f7cf6', fillOpacity: 0.1, interactive: false }).addTo(map);
+      me.marker = L.marker([lat, lng], {
+        icon: L.divIcon({ className: '', html: '<div class="me-dot"><span></span></div>', iconSize: [22, 22], iconAnchor: [11, 11] }),
+        zIndexOffset: 2000, keyboard: false,
+      }).addTo(map).bindPopup(() => `<div class="popup-title">📍 내 위치</div><div style="color:#666">정확도 약 ${Math.round(me.acc)}m</div>
+        <div class="popup-actions"><button data-act="new-at" data-lat="${me.pos.lat}" data-lng="${me.pos.lng}" data-name="">📍 여기 저장</button>
+        <button class="ghost" data-act="ai-recommend" data-lat="${me.pos.lat}" data-lng="${me.pos.lng}" data-name="내 위치">✨ 주변 추천</button>
+        <button class="ghost" data-act="parking-at" data-lat="${me.pos.lat}" data-lng="${me.pos.lng}">🅿️ 근처 주차장</button></div>`);
+    } else {
+      me.marker.setLatLng([lat, lng]);
+      me.circle.setLatLng([lat, lng]).setRadius(me.acc);
+    }
+    if (me.first) {
+      me.first = false;
+      const inArea = lat > 33.4 && lat < 35.9 && lng > 134 && lng < 136.6;
+      if (!inArea) toast('지금은 오사카(간사이) 밖에 있어요. 오사카에 도착하면 현재 위치를 따라가요');
+      else toast(`현재 위치 (정확도 약 ${Math.round(me.acc)}m)`);
+      if (me.follow) { peekForMap(); centerOn([lat, lng], Math.max(map.getZoom(), 16)); }
+    } else if (me.follow) {
+      map.panTo([lat, lng], { animate: true });
+    }
+  }
+  function onPositionError(err) {
+    const denied = err && err.code === 1;
+    toast(denied
+      ? (IS_APP ? '위치 권한이 필요해요. 휴대폰 설정 → 애플리케이션 → 오사카 여행 → 권한에서 위치를 허용해주세요'
+        : '위치 권한이 꺼져 있어요. 주소창의 자물쇠 아이콘에서 위치를 허용해주세요')
+      : '현재 위치를 찾지 못했어요. GPS를 켜고 하늘이 보이는 곳에서 다시 해주세요');
+    if (denied || me.first) stopLocate();
+  }
+  function startLocate() {
+    if (!navigator.geolocation) { toast('이 기기는 위치 기능을 지원하지 않아요'); return; }
+    if (me.watch != null) {
+      // 이미 켜져 있으면: 따라가기 중이면 끄기, 아니면 내 위치로 이동
+      if (me.follow && me.pos) { stopLocate(); toast('현재 위치 표시를 껐어요'); return; }
+      me.follow = true;
+      if (me.pos) { peekForMap(); centerOn([me.pos.lat, me.pos.lng], Math.max(map.getZoom(), 16)); }
+      locateBtnState();
       return;
     }
-    list.innerHTML = results.map((r, i) => {
-      const c = CATEGORIES[r.cat] || CATEGORIES.etc;
-      const title = r.nameKo ? `${esc(r.nameKo)} <em>${esc(r.name)}</em>` : esc(r.name);
-      return `<li data-i="${i}"><span class="r-ic" style="background:${c.color}1f">${c.emoji}</span>
-        <div class="r-main"><b>${title}</b><span>${esc(r.address || '')}</span></div><small class="src">${esc(r.source)}</small></li>`;
-    }).join('') + (live ? '' : gmapsRow) + '<li class="close-results" data-close-results>검색 결과 닫기</li>';
-    list.querySelectorAll('li[data-i]').forEach((li) => {
-      li.addEventListener('click', () => {
-        const r = results[+li.dataset.i];
-        const name = r.nameKo || r.name;
-        peekForMap();
-        centerOn([r.lat, r.lng], 17);
-        tempLayer.clearLayers();
-        L.marker([r.lat, r.lng]).addTo(tempLayer).bindPopup(`
-          <div class="popup-title">${esc(name)}</div>${r.nameKo ? `<div style="color:#888;font-size:12px">${esc(r.name)}</div>` : ''}<div style="color:#666">${esc(r.address)}</div>
-          <div class="popup-actions"><button data-act="new-at" data-lat="${r.lat}" data-lng="${r.lng}"
-            data-name="${esc(name)}" data-address="${esc(r.address || r.name)}" data-cat="${r.cat}">📍 장소로 저장</button></div>`).openPopup();
+    me.follow = true; me.first = true;
+    toast('현재 위치를 찾는 중…');
+    me.watch = navigator.geolocation.watchPosition(onPosition, onPositionError, { enableHighAccuracy: true, maximumAge: 5000, timeout: 25000 });
+    locateBtnState();
+  }
+  function stopLocate() {
+    if (me.watch != null) navigator.geolocation.clearWatch(me.watch);
+    me.watch = null; me.follow = false;
+    if (me.marker) { map.removeLayer(me.marker); map.removeLayer(me.circle); }
+    me.marker = me.circle = null; me.pos = null;
+    locateBtnState();
+  }
+  map.on('dragstart', () => { if (me.follow) { me.follow = false; locateBtnState(); } });
+
+  // ---------- AI: 가게 정보 · 주변 추천 ----------
+  function needAi() {
+    const st = AI.status();
+    if (st === 'ready') return true;
+    if (st === 'login') { toast('로그인하면 AI 기능을 쓸 수 있어요'); openAccountDialog(); }
+    else if (st === 'checking') toast('잠시 후 다시 눌러주세요');
+    else toast('AI 기능이 아직 설정되지 않았어요');
+    return false;
+  }
+  const aiDlg = $('#ai-dialog');
+  const aiBody = $('#ai-body');
+  aiDlg.addEventListener('click', (e) => { if (e.target === aiDlg || e.target.closest('[data-ai-close]')) aiDlg.close(); });
+  const sourcesHtml = (sources) => (sources && sources.length ? `<div class="ai-sources"><b>참고한 곳</b>${sources.map((s) => `<a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.title || new URL(s.url).hostname)}</a>`).join('')}</div>` : '');
+  const aiFoot = (web) => `<p class="hint">✨ GPT가 ${web ? '인터넷에서 찾아 ' : ''}정리한 정보예요. 가격·영업시간은 바뀔 수 있으니 방문 전에 확인하세요.</p>`;
+  const aiCache = new Map();
+
+  async function openAiInfo(target, { refresh = false } = {}) {
+    if (!needAi()) return;
+    const place = target.id ? placeById(target.id) : null;
+    const t = place ? { name: place.name, address: place.address, lat: place.lat, lng: place.lng, cat: place.category } : target;
+    const key = `${t.name}|${t.address || ''}`;
+    aiDlg.dataset.mode = 'info';
+    const head = `<div class="ai-dlg-head"><h2>✨ ${esc(target.nameKo || t.name)}</h2><button class="icon-btn" data-ai-close aria-label="닫기">${ic('x')}</button></div>`;
+    if (!aiDlg.open) aiDlg.showModal();
+    let data = !refresh && (place?.aiInfo?.data || aiCache.get(key));
+    if (!data) {
+      aiBody.innerHTML = `${head}<div class="ai-loading"><span class="spinner"></span>GPT가 인터넷에서 대표 메뉴·가격·영업시간을 찾는 중… (15~40초)</div>`;
+      try {
+        data = await AI.call('info', { name: t.name, address: t.address, lat: t.lat, lng: t.lng, category: t.cat });
+      } catch (e) {
+        if (!aiDlg.open) return;
+        aiBody.innerHTML = `${head}<div class="notice">${esc(e.message)}</div>`;
+        if (e.login) { aiDlg.close(); openAccountDialog(); }
+        return;
+      }
+      aiCache.set(key, data);
+      if (place) { place.aiInfo = { at: Date.now(), data }; save(); }
+    }
+    if (!aiDlg.open || aiDlg.dataset.mode !== 'info') return;
+    const rate = state.settings?.krwPerJpy || 0;
+    const facts = [['🕒 영업시간', data.hours], ['🚫 휴무', data.closed], ['💴 예산', data.priceRange], ['📅 예약', data.reservation], ['🚉 가까운 역', data.station], ['⭐ 평점', data.rating]]
+      .filter(([, v]) => v);
+    const menuPlace = MENU_CATS.includes(data.cat) || MENU_CATS.includes(t.cat);
+    aiBody.innerHTML = `${head}
+      ${data.nameJa && data.nameJa !== target.nameKo ? `<div class="ai-sub">${esc(data.nameJa)}</div>` : ''}
+      ${data.summary ? `<p class="ai-summary">${esc(data.summary)}</p>` : ''}
+      ${facts.length ? `<div class="ai-facts">${facts.map(([k, v]) => `<div><span>${k}</span><b>${esc(v)}</b></div>`).join('')}</div>` : ''}
+      ${data.menu.length ? `<h3>${menuPlace ? '🍽️ 대표 메뉴 · 가격' : '💴 요금 · 대표 상품'}</h3>
+        <ul class="ai-menu">${data.menu.map((m) => `<li><div><b>${esc(m.name)}</b>${m.nameJa && m.nameJa !== m.name ? ` <small lang="ja">${esc(m.nameJa)}</small>` : ''}
+          ${m.desc ? `<p>${esc(m.desc)}</p>` : ''}</div>
+          <span class="ai-price">${m.price != null ? `${yen(m.price)}${rate ? `<small>≈ ${won(m.price)}</small>` : ''}` : '<small>가격 정보 없음</small>'}</span></li>`).join('')}</ul>` : ''}
+      ${data.tips.length ? `<h3>💡 알아두면 좋은 점</h3><ul class="ai-tips">${data.tips.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : ''}
+      ${sourcesHtml(data.sources)}
+      ${aiFoot(data.web)}
+      <div class="dialog-actions">
+        <button class="secondary small" data-ai="refresh">다시 찾기</button>
+        <span class="spacer"></span>
+        ${place
+          ? (data.menu.some((m) => m.price != null) && menuPlace ? '<button class="primary" data-ai="save-menu">메뉴판에 저장</button>' : '')
+          : '<button class="primary" data-ai="save-place">📍 장소로 저장</button>'}
+      </div>`;
+    aiBody.querySelector('[data-ai="refresh"]').addEventListener('click', () => openAiInfo(target, { refresh: true }));
+    aiBody.querySelector('[data-ai="save-menu"]')?.addEventListener('click', () => {
+      place.menu = place.menu || [];
+      let added = 0;
+      data.menu.filter((m) => m.price != null).forEach((m) => {
+        const ex = place.menu.find((x) => x.name === m.name);
+        if (ex) { if (!ex.price) ex.price = m.price; return; }
+        place.menu.push({ id: uid(), name: m.name, price: m.price });
+        added++;
+      });
+      if (!place.memo && data.hours) place.memo = `영업 ${data.hours}${data.closed ? ` · 휴무 ${data.closed}` : ''}`;
+      save(); renderAll();
+      toast(added ? `메뉴 ${added}개를 메뉴판에 저장했어요` : '이미 메뉴판에 있어요');
+      aiDlg.close();
+    });
+    aiBody.querySelector('[data-ai="save-place"]')?.addEventListener('click', () => {
+      aiDlg.close();
+      openPlaceDialog(null, {
+        lat: t.lat, lng: t.lng, name: target.nameKo || data.nameKo || t.name, address: data.address || t.address,
+        category: data.cat !== 'etc' ? data.cat : t.cat,
+        memo: [data.hours && `영업 ${data.hours}`, data.closed && `휴무 ${data.closed}`, data.priceRange && `예산 ${data.priceRange}`].filter(Boolean).join(' · '),
+        menu: data.menu.filter((m) => m.price != null).map((m) => ({ id: uid(), name: m.name, price: m.price })),
+        aiInfo: { at: Date.now(), data },
       });
     });
-    list.querySelector('[data-close-results]').addEventListener('click', () => { list.innerHTML = ''; searchSeq++; });
+  }
+
+  const REC_KINDS = [['food', '🍜 맛집'], ['cafe', '☕ 카페'], ['sight', '🏯 볼거리'], ['shopping', '🛍️ 쇼핑'], ['any', '✨ 골고루']];
+  let recState = null;
+  async function openRecommend({ lat, lng, name = '' }, kind = recState?.kind || 'food') {
+    if (!needAi()) return;
+    recState = { lat, lng, name, kind, items: [] };
+    aiDlg.dataset.mode = 'rec';
+    const where = name || '지도 가운데';
+    const head = `<div class="ai-dlg-head"><h2>✨ ${esc(where)} 주변 추천</h2><button class="icon-btn" data-ai-close aria-label="닫기">${ic('x')}</button></div>
+      <div class="filter-row rec-kinds">${REC_KINDS.map(([k, l]) => `<button class="chip ${k === kind ? 'active' : ''}" data-rec-kind="${k}">${l}</button>`).join('')}</div>`;
+    if (!aiDlg.open) aiDlg.showModal();
+    aiBody.innerHTML = `${head}<div class="ai-loading"><span class="spinner"></span>GPT가 근처의 유명한 곳을 찾는 중… (15~40초)</div>`;
+    const bindKinds = () => aiBody.querySelectorAll('[data-rec-kind]').forEach((b) => b.addEventListener('click', () => openRecommend({ lat, lng, name }, b.dataset.recKind)));
+    bindKinds();
+    const mine = state.places.filter((p) => haversineKm(p, { lat, lng }) < 1.5).map((p) => p.name).slice(0, 30);
+    let r;
+    try {
+      r = await AI.call('recommend', { lat, lng, kind, place: name, exclude: mine });
+    } catch (e) {
+      if (recState?.kind !== kind || !aiDlg.open) return;
+      aiBody.innerHTML = `${head}<div class="notice">${esc(e.message)}</div>`;
+      bindKinds();
+      return;
+    }
+    if (recState?.kind !== kind || recState.lat !== lat || !aiDlg.open) return;
+    const items = await resolveAiPlaces(r.items || []);
+    items.forEach((it) => { it.dist = haversineKm({ lat, lng }, it); });
+    recState.items = items;
+    aiBody.innerHTML = `${head}
+      ${r.area ? `<div class="ai-sub">📍 ${esc(r.area)}</div>` : ''}
+      ${items.length ? `<ol class="rec-list">${items.map((it, i) => {
+        const c = catOf(it.cat);
+        return `<li>
+          <div class="rec-top"><span class="rec-n" style="background:${c.color}">${i + 1}</span>
+            <div class="rec-name"><b>${c.emoji} ${esc(it.nameKo || it.name)}</b>${it.nameKo && it.nameKo !== it.name ? `<small lang="ja">${esc(it.name)}</small>` : ''}</div>
+            <span class="rec-dist">${fmtDist(it.dist)}</span></div>
+          ${it.reason ? `<p>${esc(it.reason)}</p>` : ''}
+          <div class="rec-meta">${it.signature ? `<span>⭐ ${esc(it.signature)}</span>` : ''}${it.priceRange ? `<span>💴 ${esc(it.priceRange)}</span>` : ''}${it.hours ? `<span>🕒 ${esc(it.hours)}</span>` : ''}</div>
+          <div class="rec-actions">
+            <button class="secondary small" data-rec="map" data-i="${i}">지도에서 보기</button>
+            <button class="secondary small" data-rec="info" data-i="${i}">✨ 메뉴·가격</button>
+            <button class="primary small" data-rec="save" data-i="${i}">저장</button>
+          </div></li>`;
+      }).join('')}</ol>` : '<div class="notice">근처에서 추천할 곳을 찾지 못했어요. 다른 종류를 골라보세요.</div>'}
+      ${sourcesHtml(r.sources)}
+      ${aiFoot(r.web)}
+      ${items.length ? '<div class="dialog-actions"><span class="spacer"></span><button class="primary" data-rec="all">모두 지도에 표시</button></div>' : ''}`;
+    bindKinds();
+    aiBody.querySelectorAll('[data-rec]').forEach((b) => b.addEventListener('click', () => {
+      const it = items[+b.dataset.i];
+      if (b.dataset.rec === 'all') { aiDlg.close(); showRecOnMap(items); return; }
+      if (b.dataset.rec === 'map') { aiDlg.close(); showRecOnMap(items, +b.dataset.i); return; }
+      if (b.dataset.rec === 'info') { openAiInfo({ name: it.name, nameKo: it.nameKo, address: it.address, lat: it.lat, lng: it.lng, cat: it.cat }); return; }
+      if (b.dataset.rec === 'save') {
+        aiDlg.close();
+        openPlaceDialog(null, { lat: it.lat, lng: it.lng, name: it.nameKo || it.name, address: it.address || it.name, category: it.cat,
+          memo: [it.signature && `대표: ${it.signature}`, it.hours && `영업 ${it.hours}`].filter(Boolean).join(' · ') });
+      }
+    }));
+  }
+  function showRecOnMap(items, focus = null) {
+    tempLayer.clearLayers();
+    let target = null;
+    items.forEach((it, i) => {
+      const c = catOf(it.cat);
+      const m = L.marker([it.lat, it.lng], {
+        icon: L.divIcon({ className: '', html: `<div class="pin rec" style="background:${c.color}"><span>${c.emoji}</span><b class="order">${i + 1}</b></div>`, iconSize: [32, 32], iconAnchor: [4, 32], popupAnchor: [12, -30] }),
+        zIndexOffset: 1500,
+      }).addTo(tempLayer).bindPopup(`<div class="popup-title">${c.emoji} ${esc(it.nameKo || it.name)}</div>
+        ${it.reason ? `<div>${esc(it.reason)}</div>` : ''}${it.signature ? `<div style="margin-top:3px">⭐ ${esc(it.signature)}</div>` : ''}
+        ${it.approx ? '<div style="color:#c47f00;font-size:12px">대략적인 위치예요</div>' : ''}${distFromMeHtml(it)}
+        <div class="popup-actions"><button data-act="new-at" data-lat="${it.lat}" data-lng="${it.lng}" data-name="${esc(it.nameKo || it.name)}" data-address="${esc(it.address || it.name)}" data-cat="${it.cat}">📍 장소로 저장</button>
+        <button class="ghost" data-act="ai-info" data-name="${esc(it.name)}" data-name-ko="${esc(it.nameKo || '')}" data-address="${esc(it.address || '')}" data-lat="${it.lat}" data-lng="${it.lng}" data-cat="${it.cat}">✨ 메뉴·가격</button></div>`);
+      if (i === focus) target = m;
+    });
+    peekForMap();
+    if (target) { centerOn(target.getLatLng(), 17); target.openPopup(); }
+    else fitPadded(items.map((it) => [it.lat, it.lng]).concat(recState ? [[recState.lat, recState.lng]] : []), { maxZoom: 17 });
+  }
+  function recommendHere() {
+    if (!needAi()) return;
+    const c = mePos() && haversineKm(mePos(), mapCenter()) < 1 ? { ...mePos(), name: '내 위치' } : { ...mapCenter(), name: '' };
+    if (!(c.lat > 33.4 && c.lat < 35.9 && c.lng > 134 && c.lng < 136.6)) { toast('오사카 주변 지도를 보면서 눌러주세요'); return; }
+    openRecommend(c);
   }
 
   // ---------- 장소 다이얼로그 ----------
@@ -636,7 +958,8 @@
 
   function openPlaceDialog(place, preset = {}) {
     ui.editingId = place ? place.id : null;
-    const p = place || { name: preset.name || '', category: preset.category || 'food', address: preset.address || '', memo: '', url: '', parking: {}, lat: preset.lat, lng: preset.lng };
+    const p = place || { name: preset.name || '', category: preset.category || 'food', address: preset.address || '', memo: preset.memo || '', url: '', parking: {}, lat: preset.lat, lng: preset.lng, menu: preset.menu || [] };
+    ui.pendingAiInfo = place ? null : preset.aiInfo || null;
     ui.pendingLatLng = { lat: p.lat, lng: p.lng };
     $('#place-dialog-title').textContent = place ? '장소 수정' : '장소 저장';
     form.name.value = p.name;
@@ -689,6 +1012,12 @@
   }
   $('#btn-geocode').addEventListener('click', geocodeAddressField);
   $('#btn-add-manual').addEventListener('click', () => openPlaceDialog(null, {}));
+  $('#btn-ai-near').addEventListener('click', recommendHere);
+  $('#btn-ai-recommend').addEventListener('click', () => {
+    if (!needAi()) return;
+    if (mePos() && haversineKm(mePos(), { lat: 34.69, lng: 135.5 }) < 120) openRecommend({ ...mePos(), name: '내 위치' });
+    else recommendHere();
+  });
 
   // 메뉴 편집 (맛집·카페)
   function menuRowHtml(m = {}) {
@@ -744,7 +1073,7 @@
       Object.assign(placeById(ui.editingId), data);
       toast('수정했어요');
     } else {
-      state.places.push({ id: uid(), ...data, lat: ui.pendingLatLng.lat, lng: ui.pendingLatLng.lng, createdAt: Date.now() });
+      state.places.push({ id: uid(), ...data, lat: ui.pendingLatLng.lat, lng: ui.pendingLatLng.lng, createdAt: Date.now(), ...(ui.pendingAiInfo ? { aiInfo: ui.pendingAiInfo } : {}) });
       tempLayer.clearLayers();
       toast(`'${data.name}' 저장 완료`);
     }
@@ -1091,6 +1420,16 @@
         renderAll();
         return;
       }
+      case 'ai-info':
+        e.preventDefault(); e.stopPropagation(); map.closePopup();
+        openAiInfo(el.dataset.id ? { id: el.dataset.id } : {
+          name: el.dataset.name, nameKo: el.dataset.nameKo, address: el.dataset.address, lat: +el.dataset.lat, lng: +el.dataset.lng, cat: el.dataset.cat,
+        });
+        return;
+      case 'ai-recommend':
+        e.preventDefault(); e.stopPropagation(); map.closePopup();
+        openRecommend({ lat: +el.dataset.lat, lng: +el.dataset.lng, name: el.dataset.name || '' });
+        return;
       case 'new-at':
         map.closePopup();
         openPlaceDialog(null, { lat: +el.dataset.lat, lng: +el.dataset.lng, name: el.dataset.name, address: el.dataset.address, category: el.dataset.cat });
@@ -1926,6 +2265,7 @@
   document.addEventListener('click', (e) => {
     const el = e.target.closest('[data-act="open-account"], [data-act="open-share"]');
     if (!el) return;
+    e.preventDefault();
     if (el.dataset.act === 'open-account') openAccountDialog();
     else openShareDialog();
   });
@@ -2234,11 +2574,13 @@
     if (!Cloud.configured) return;
     try {
       await Cloud.init((user) => {
+        window.dispatchEvent(new Event('ai-status'));
         if (user && sync.mode !== 'cloud') enterCloud();
         else if (!user && sync.mode === 'cloud') leaveCloud();
         renderTripBar();
       });
       renderTripBar();
+      window.dispatchEvent(new Event('ai-status'));
       if (Cloud.user) await enterCloud();
     } catch (err) {
       console.error(err);

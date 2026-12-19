@@ -57,12 +57,13 @@
       <section id="tab-places" class="tab-body">
         <form id="search-form" class="search">
           <span class="search-icon"><svg class="ic" aria-hidden="true"><use href="#i-search"/></svg></span>
-          <input id="search-input" type="search" placeholder="가게 이름, 주소, 구글맵 링크" autocomplete="off" />
+          <input id="search-input" type="search" placeholder="가게 이름, 주소, 구글맵 링크 (GPT가 같이 찾아요)" autocomplete="off" />
           <button type="submit" class="primary small">검색</button>
         </form>
         <ul id="search-results" class="search-results"></ul>
         <div class="hint-row">
           <p class="hint">검색하거나 지도를 눌러 장소를 저장하세요</p>
+          <button id="btn-ai-recommend" class="ghost small ai" title="내 위치나 지도 가운데 주변의 유명한 곳">✨ 근처 추천</button>
           <button id="btn-add-manual" class="ghost small"><svg class="ic" aria-hidden="true"><use href="#i-plus"/></svg>직접 추가</button>
         </div>
 
@@ -179,6 +180,11 @@
     </form>
   </dialog>
 
+  <!-- AI: 가게 정보 · 주변 추천 -->
+  <dialog id="ai-dialog" class="ai-dialog">
+    <div class="sheet" id="ai-body"></div>
+  </dialog>
+
   <!-- 계정 -->
   <dialog id="account-dialog">
     <div class="sheet" id="account-body"></div>
@@ -211,6 +217,7 @@
   <script src="js/geocode.js"></script>
   <script src="js/files-local.js"></script>
   <script src="js/cloud.js"></script>
+  <script src="js/ai.js"></script>
   <script src="js/translate.js"></script>
   <script src="js/app.js"></script>
 </body>

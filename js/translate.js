@@ -2,7 +2,9 @@
  *  - 대화 통역: 내가 한국어로 말하면 상대 언어(일본어·영어)로 번역해 읽어주고, 상대가 말하면 한국어로 보여주고 읽어줌
  *    (음성 인식 · 음성 합성은 브라우저 내장 Web Speech API)
  *  - 사진 번역: 사진 속 일본어·영어를 글자 인식(Tesseract.js, 브라우저에서 처리)한 뒤 한국어로 번역
- *  - 번역 엔진: 브라우저 내장 번역기(Chrome Translator API)가 있으면 그걸, 없으면 MyMemory 무료 번역 API
+ *  - 번역 엔진: 로그인했으면 GPT(서버 /api/ai, js/ai.js), 아니면 브라우저 내장 번역기(Chrome Translator API), 그것도 없으면 MyMemory 무료 번역 API
+ *  - 사진 번역도 로그인했으면 GPT 가 사진을 직접 읽고 번역 (메뉴 설명·가격 포함), 아니면 기기 안 글자 인식
+ *  - 음성 인식이 안 되는 기기(브라우저)에서는 녹음해서 GPT 로 받아 적기
  */
 (function (global) {
   'use strict';
@@ -63,20 +65,45 @@
     }));
     return parts.join('\n');
   }
-  async function translate(text, from, to) {
+  const aiReady = () => !!(global.AI && global.AI.ready());
+  /** 번역 → { text, engine: 'ai' | 'builtin' | 'mymemory' } */
+  async function translateEx(text, from, to, { ai = true } = {}) {
     text = (text || '').trim();
-    if (!text) return '';
-    return (await builtinTranslate(text, from, to)) ?? (await myMemory(text, from, to));
+    if (!text) return { text: '', engine: '' };
+    if (ai && aiReady()) {
+      try {
+        const r = await global.AI.call('translate', { text, from, to }, { timeout: 25000 });
+        if (r && r.text) return { text: r.text, engine: 'ai' };
+      } catch (e) { console.warn('AI 번역 실패, 기본 번역 사용', e); }
+    }
+    const b = await builtinTranslate(text, from, to);
+    if (b != null) return { text: b, engine: 'builtin' };
+    return { text: await myMemory(text, from, to), engine: 'mymemory' };
+  }
+  async function translate(text, from, to, opts) {
+    return (await translateEx(text, from, to, opts)).text;
   }
 
   // ============ 음성 ============
   // 안드로이드 앱(Capacitor)에서는 휴대폰 자체 음성 인식·읽기 기능을 사용
+  // 앱은 배포된 사이트를 불러오기 때문에 @capacitor/core 의 registerPlugin 이 없다.
+  // 그래서 앱이 넣어 주는 Capacitor.nativePromise 로 휴대폰 기능을 직접 부른다.
   const Native = (() => {
     const C = global.Capacitor;
-    if (!C || !C.isNativePlatform || !C.isNativePlatform() || !C.registerPlugin) return null;
-    return { SR: C.registerPlugin('SpeechRecognition'), TTS: C.registerPlugin('TextToSpeech') };
+    if (!C || !C.isNativePlatform || !C.isNativePlatform()) return null;
+    const plugin = (name, methods) => {
+      if (C.registerPlugin) return C.registerPlugin(name);
+      if (!C.nativePromise) return null;
+      const o = {};
+      methods.forEach((m) => { o[m] = (opts) => C.nativePromise(name, m, opts || {}); });
+      return o;
+    };
+    const SR = plugin('SpeechRecognition', ['available', 'start', 'stop', 'checkPermissions', 'requestPermissions']);
+    const TTS = plugin('TextToSpeech', ['speak', 'stop']);
+    return SR && TTS ? { SR, TTS } : null;
   })();
   const SR = Native ? true : (global.SpeechRecognition || global.webkitSpeechRecognition);
+  const canRecord = () => !!(global.AI && global.AI.recordSupported());
   const synth = Native ? null : global.speechSynthesis;
   function voiceFor(lang) {
     const vs = synth ? synth.getVoices() : [];
@@ -130,12 +157,12 @@
     return workers.get(code);
   }
   // 큰 사진은 줄여서 처리 (속도)
-  function loadImage(file) {
+  function loadImage(file, maxEdge = 1800) {
     return new Promise((resolve, reject) => {
       const url = URL.createObjectURL(file);
       const img = new Image();
       img.onload = () => {
-        const max = 1800, k = Math.min(1, max / Math.max(img.width, img.height));
+        const k = Math.min(1, maxEdge / Math.max(img.width, img.height));
         const c = document.createElement('canvas');
         c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
         c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
@@ -191,9 +218,11 @@
           </div>
           <div class="talk-foot">
             <label class="check"><input type="checkbox" id="talk-autospeak" checked /> 번역 자동으로 읽기</label>
+            <label class="check hidden" id="talk-aimic-row"><input type="checkbox" id="talk-aimic" /> AI로 받아 적기</label>
             <button class="ghost small" id="talk-clear">대화 지우기</button>
           </div>
           <p class="hint" id="talk-support"></p>
+          <p class="ai-state" id="talk-ai"></p>
         </div>
 
         <div id="photo-pane" class="photo-pane hidden">
@@ -202,6 +231,7 @@
             <label class="btn-link secondary big">${icon('image')} 앨범에서 고르기<input type="file" accept="image/*" hidden /></label>
           </div>
           <p class="hint" id="photo-hint"></p>
+          <p class="ai-state" id="photo-ai"></p>
           <div id="photo-result"></div>
         </div>`;
 
@@ -214,10 +244,25 @@
       try { this.log = JSON.parse(localStorage.getItem('tripToOsaka.talk') || '[]'); } catch { this.log = []; }
       this.renderLog();
 
-      if (!SR) {
+      if (!SR && !canRecord()) {
         $('#talk-support').textContent = '이 브라우저는 음성 인식을 지원하지 않아요. 크롬(안드로이드·PC)이나 아이폰 사파리에서 열어주세요. 글자로 입력하면 번역은 돼요.';
         root.querySelectorAll('.mic').forEach((b) => { b.disabled = true; });
       }
+      // AI 상태 표시 (로그인하면 GPT 번역)
+      const showAi = () => {
+        const st = global.AI ? global.AI.status() : 'off';
+        const el = $('#talk-ai');
+        if (!el) return;
+        el.className = `ai-state ${st}`;
+        el.innerHTML = st === 'ready' ? '✨ GPT 번역 사용 중'
+          : st === 'login' ? '✨ <a href="#" data-act="open-account">로그인</a>하면 GPT로 더 자연스럽게 번역해요'
+          : '';
+        const aiMic = $('#talk-aimic-row');
+        if (aiMic) aiMic.classList.toggle('hidden', !(st === 'ready' && canRecord()));
+      };
+      this.showAi = showAi;
+      global.addEventListener('ai-status', () => { showAi(); this.setPartner && this.setPartner(this.partner); });
+      showAi();
       root.querySelectorAll('.mic').forEach((b) => b.addEventListener('click', () => this.toggleListen(b.dataset.lang)));
 
       let typeLang = 'ko';
@@ -246,6 +291,11 @@
         if (typeLang !== 'ko') typeLang = this.partner;
         showTypeLang();
         $('#photo-hint').textContent = `메뉴판·안내문·표지판의 ${L.label}를 찾아 한국어로 바꿔줘요. 글자가 화면에 크고 반듯하게 나오게 찍으면 잘 읽혀요.`;
+        const pa = $('#photo-ai');
+        const st = global.AI ? global.AI.status() : 'off';
+        pa.className = `ai-state ${st}`;
+        pa.innerHTML = st === 'ready' ? '✨ GPT가 사진을 읽고 메뉴 설명·가격까지 정리해줘요'
+          : st === 'login' ? '✨ <a href="#" data-act="open-account">로그인</a>하면 GPT가 사진을 훨씬 정확하게 번역해요 (메뉴 설명·가격 포함)' : '';
         this.renderLog();
       };
       root.querySelectorAll('[data-partner]').forEach((b) => b.addEventListener('click', () => {
@@ -262,6 +312,8 @@
         this.addUtterance(q, typeLang);
       });
       $('#talk-clear').addEventListener('click', () => { this.log = []; this.saveLog(); this.renderLog(); });
+      $('#talk-aimic').checked = localStorage.getItem('tripToOsaka.aiMic') === '1';
+      $('#talk-aimic').addEventListener('change', (e) => localStorage.setItem('tripToOsaka.aiMic', e.target.checked ? '1' : '0'));
 
       $('#talk-log').addEventListener('click', (e) => {
         const b = e.target.closest('[data-talk]');
@@ -297,6 +349,7 @@
           <div class="b-out" lang="${m.to}">${m.out ? esc(m.out) : m.error ? `<span class="b-err">${esc(m.error)}</span>` : '<span class="dots">번역 중</span>'}</div>
           ${m.out ? `<div class="b-actions">
             <button class="icon" data-talk="speak" data-i="${i}" title="번역 듣기">${icon('volume')}</button>
+            ${m.engine === 'ai' ? '<span class="ai-badge" title="GPT 번역">GPT</span>' : ''}
             ${m.to !== 'ko' ? `<button class="ghost small" data-talk="big" data-i="${i}">${icon('expand')} 크게 보여주기</button>` : ''}
           </div>` : ''}
         </div>`).join('');
@@ -308,7 +361,9 @@
       const item = { text, from, to: from === 'ko' ? this.partner : 'ko', out: '', at: Date.now() };
       this.log.push(item); this.renderLog();
       try {
-        item.out = await translate(text, item.from, item.to);
+        const r = await translateEx(text, item.from, item.to);
+        item.out = r.text;
+        item.engine = r.engine;
         if ($('#talk-autospeak').checked) speak(item.out, item.to);
       } catch (e) {
         item.error = e.message;
@@ -337,12 +392,21 @@
         this.nativeBusy = lang;
         document.querySelectorAll('.mic').forEach((b) => b.classList.toggle('listening', b === btn));
         status.textContent = lang === 'ko' ? '듣고 있어요… 말을 마치면 자동으로 번역해요' : LANG[lang].listening;
+        const avail = Native.SR.available ? await Native.SR.available().catch(() => null) : null;
+        if (avail && avail.available === false) throw new Error('Speech recognition service is not available.');
         const r = await Native.SR.start({ language: LANG[lang].code, maxResults: 1, popup: false, partialResults: false });
         const t = (r && r.matches && r.matches[0] || '').trim();
         status.textContent = '';
         if (t) this.addUtterance(t, lang);
       } catch (e) {
         const m = String((e && e.message) || e);
+        if (/not available|unavailable|not implemented/i.test(m) && canRecord()) {
+          // 휴대폰에 음성 인식 서비스가 없으면 녹음 → AI 받아 적기
+          this.nativeBroken = true;
+          this.nativeBusy = null;
+          btn.classList.remove('listening');
+          return this.aiListen(lang);
+        }
         status.textContent = /No match|timeout|Speech/i.test(m) ? '말소리가 들리지 않았어요. 다시 눌러서 말해주세요.'
           : /network/i.test(m) ? '음성 인식에 인터넷 연결이 필요해요.'
           : /permission/i.test(m) ? '마이크 권한이 필요해요. 휴대폰 설정에서 허용해주세요.'
@@ -354,7 +418,57 @@
       }
     },
 
+    // 녹음해서 GPT 로 받아 적기 (휴대폰·브라우저 음성 인식이 없거나 안 될 때, 또는 "AI로 받아 적기"를 켰을 때)
+    recorder: null,
+    async aiListen(lang) {
+      const status = $('#talk-support');
+      const btn = $(lang === 'ko' ? '.mic.ko' : '.mic.partner');
+      if (this.recorder && this.recorder.active) {
+        const same = this.recLang === lang;
+        this.recorder.stop();
+        if (same) return;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      if (!aiReady()) {
+        const st = global.AI ? global.AI.status() : 'off';
+        status.innerHTML = st === 'login'
+          ? '이 기기에서는 음성 인식을 바로 쓸 수 없어요. <a href="#" data-act="open-account">로그인</a>하면 AI가 받아 적어줘요. 글자로 입력해도 번역돼요.'
+          : '이 기기에서는 음성 인식이 안 돼요. 글자로 입력하면 번역돼요.';
+        return;
+      }
+      if (Native) Native.TTS.stop().catch(() => {});
+      if (synth) synth.cancel();
+      const rec = new global.AI.Recorder();
+      this.recorder = rec; this.recLang = lang;
+      document.querySelectorAll('.mic').forEach((b) => b.classList.toggle('listening', b === btn));
+      status.textContent = lang === 'ko' ? '듣고 있어요… 말을 마치면 자동으로 번역해요 (한 번 더 누르면 바로 끝)' : LANG[lang].listening;
+      let blob;
+      try {
+        blob = await rec.start();
+      } catch (e) {
+        btn.classList.remove('listening');
+        this.recorder = null;
+        status.textContent = /NotAllowed|Permission|denied/i.test(String(e && (e.name || e.message)))
+          ? (Native ? '마이크 권한이 필요해요. 휴대폰 설정 → 애플리케이션 → 오사카 여행 → 권한에서 마이크를 허용해주세요.' : '마이크 권한이 꺼져 있어요. 주소창의 자물쇠 아이콘에서 마이크를 허용해주세요.')
+          : '마이크를 쓸 수 없어요: ' + ((e && e.message) || e);
+        return;
+      }
+      btn.classList.remove('listening');
+      if (this.recorder === rec) this.recorder = null;
+      if (!rec.spoke) { status.textContent = '말소리가 들리지 않았어요. 다시 눌러서 말해주세요.'; return; }
+      status.textContent = '받아 적는 중…';
+      try {
+        const t = (await global.AI.transcribe(blob, lang)).trim();
+        status.textContent = t ? '' : '말소리를 알아듣지 못했어요. 다시 말해주세요.';
+        if (t) this.addUtterance(t, lang);
+      } catch (e) {
+        status.textContent = e.message || '받아 적기에 실패했어요.';
+      }
+    },
+
     toggleListen(lang) {
+      const preferAi = aiReady() && canRecord() && ($('#talk-aimic')?.checked || this.nativeBroken || this.webBroken || !SR);
+      if (preferAi || (!SR && canRecord())) return this.aiListen(lang);
       if (Native) return this.nativeListen(lang);
       unlockSpeech();
       if (synth) synth.cancel();
@@ -380,6 +494,12 @@
         status.textContent = (finalText + interim) || status.textContent;
       };
       rec.onerror = (e) => {
+        // 브라우저 음성 인식 서비스가 막혀 있으면 (앱 안 브라우저 등) 다음부터는 AI 받아 적기
+        if (['service-not-allowed', 'network', 'language-not-supported'].includes(e.error) && aiReady() && canRecord()) {
+          this.webBroken = true;
+          status.textContent = '이 브라우저의 음성 인식이 안 돼서 AI 받아 적기로 바꿨어요. 다시 눌러서 말해주세요.';
+          return;
+        }
         status.textContent = {
           'not-allowed': '마이크 권한이 꺼져 있어요. 주소창의 자물쇠 아이콘에서 마이크를 허용해주세요.',
           'service-not-allowed': '마이크 권한이 꺼져 있어요. 브라우저 설정에서 마이크를 허용해주세요.',
@@ -421,6 +541,12 @@
 
     // ---------- 사진 번역 ----------
     async translatePhoto(file) {
+      if (aiReady()) {
+        try { return await this.aiPhoto(file); } catch (e) {
+          console.warn('AI 사진 번역 실패, 기기 글자 인식 사용', e);
+          this.photoNotice = `GPT 사진 번역 실패 (${e.message}) · 기기 글자 인식으로 대신 읽었어요.`;
+        }
+      }
       const box = $('#photo-result');
       const lang = this.partner;
       const L = LANG[lang];
@@ -462,7 +588,8 @@
           ctx.fillStyle = '#fff'; ctx.font = `bold ${Math.round(r * 1.1)}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
           ctx.fillText(String(i + 1), x0, y0 + 1);
         });
-        box.innerHTML = `
+        const notice = this.photoNotice; this.photoNotice = '';
+        box.innerHTML = `${notice ? `<div class="notice">${esc(notice)}</div>` : ''}
           <img class="photo-img" src="${canvas.toDataURL('image/jpeg', 0.85)}" alt="번역한 사진" />
           ${box.dataset.err ? `<div class="notice">${esc(box.dataset.err)}. 인식한 ${L.label}만 보여드려요.</div>` : ''}
           <ol class="ocr-lines">${lines.map((l, i) => `
@@ -480,5 +607,38 @@
     },
   };
 
-  global.Translate = { translate, speak, recognize, TalkUI, native: !!Native, supported: { speech: !!SR, tts: !!(synth || Native) } };
+  // ---------- GPT 사진 번역 ----------
+  TalkUI.aiPhoto = async function aiPhoto(file) {
+    const box = $('#photo-result');
+    const lang = this.partner;
+    const L = LANG[lang];
+    box.innerHTML = `<div class="photo-progress"><div class="bar"><span style="width:15%"></span></div><p>사진을 준비하는 중…</p></div>`;
+    const canvas = await loadImage(file, 1600);
+    const url = canvas.toDataURL('image/jpeg', 0.85);
+    const bar = box.querySelector('.bar span');
+    box.querySelector('p').textContent = '✨ GPT가 사진을 읽고 번역하는 중… (10~30초)';
+    let pct = 15;
+    const timer = setInterval(() => { pct = Math.min(92, pct + (95 - pct) * 0.06); if (bar) bar.style.width = pct + '%'; }, 500);
+    let r;
+    try {
+      r = await global.AI.call('photo', { image: url.slice(url.indexOf(',') + 1), lang }, { timeout: 70000 });
+    } finally { clearInterval(timer); }
+    const items = r.items || [];
+    box.innerHTML = `
+      <img class="photo-img" src="${url}" alt="번역한 사진" />
+      <div class="ai-card">
+        <div class="ai-card-head"><span class="ai-badge">GPT</span> <b>${esc(r.kind || '사진')}</b></div>
+        ${r.summary ? `<p>${esc(r.summary)}</p>` : ''}
+      </div>
+      ${items.length ? `<ol class="ocr-lines ai">${items.map((it, i) => `
+        <li><span class="n">${i + 1}</span><div>
+          <div class="ko">${esc(it.ko)}${it.price ? ` <span class="price">${esc(it.price)}</span>` : ''}</div>
+          ${it.note ? `<div class="note">${esc(it.note)}</div>` : ''}
+          <div class="ja" lang="${lang}">${esc(it.original)}</div></div>
+          ${it.original ? `<button class="icon" data-say="${i}" title="${L.label}로 듣기">${icon('volume')}</button>` : ''}</li>`).join('')}
+      </ol>` : `<div class="notice">사진에서 읽을 글자를 찾지 못했어요. 글자가 크고 선명하게 나오도록 다시 찍어보세요.</div>`}`;
+    box.querySelectorAll('[data-say]').forEach((b) => b.addEventListener('click', () => speak(items[+b.dataset.say].original, lang)));
+  };
+
+  global.Translate = { translate, translateEx, speak, recognize, TalkUI, native: !!Native, supported: { speech: !!SR, tts: !!(synth || Native) } };
 })(window);
