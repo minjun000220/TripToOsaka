@@ -280,7 +280,7 @@
   async function machineJa(q) {
     if (!global.Translate) return null;
     try {
-      const out = await Promise.race([global.Translate.translate(q, 'ko', 'ja'), new Promise((r) => setTimeout(() => r(null), 3000))]);
+      const out = await Promise.race([global.Translate.translate(q, 'ko', 'ja', { ai: false }), new Promise((r) => setTimeout(() => r(null), 3000))]);
       return out && RE_JA.test(out) ? out.replace(/[。、．]$/, '').trim() : null;
     } catch { return null; }
   }
@@ -391,5 +391,13 @@
     };
   }
 
-  global.Geo = { search, parseCoords, koToJa, koToKana, similarity };
+  /** 일본 주소 → 좌표 (국토지리원). 못 찾으면 null */
+  async function geocodeAddress(addr) {
+    const q = String(addr || '').replace(/^〒?\s*\d{3}-?\d{4}\s*/, '').replace(/^日本[、,\s]*/, '').trim();
+    if (!q || !RE_JA.test(q)) return null;
+    const r = (await gsi(q))[0];
+    return r ? { lat: r.lat, lng: r.lng } : null;
+  }
+
+  global.Geo = { search, parseCoords, koToJa, koToKana, similarity, geocodeAddress };
 })(window);
